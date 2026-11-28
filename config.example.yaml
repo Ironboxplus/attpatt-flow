@@ -1,0 +1,31 @@
+# Copy to config.local.yaml (git-ignored) and fill in.  Every value here is a placeholder.
+remote:                         # the machine that holds the output tree (inventory runs there, CPU only)
+  ssh: gpu-box                  # ssh host alias (key-based login, BatchMode)
+  out_root: /data/exp/out       # read-only for this tool
+  attpatt_root: /data/exp/AttPatt   # checkout whose expc/ functions the scanners import (ATTPATT_ROOT)
+  work: /data/exp/flowgraph     # code copy, inventory output, status (the only places written)
+  upload: /data/exp/upload_tmp
+  python: /data/venvs/prod/bin/python
+  threads: 4
+local:
+  attpatt_root: ../AttPatt          # local checkout: tmp/irl/reads_*.json, reports/, journals
+  journals: [notes/log_a.md, notes/log_b.md]   # experiment logs, "## date time title" entries
+this_machine: box-a             # label of the remote machine
+local_machine: local
+log_utc_offset_hours: 0         # clock of the log lines on the remote machine
+machines:                       # dispatch-file VENV prefix -> machine label (longest prefix wins)
+  /data/venvs/prod: box-a
+  /elsewhere/venvs/: box-b
+copied_from: {}                 # top-level directory of copied results -> machine they came from
+models:                         # canonical model name -> short aliases used in file names
+  model_a: [ma]
+  model_b: [mb]
+suites:                         # suite directory name -> dataset, split
+  dsa_train: {dataset: dsa, split: train}
+  dsa_test: {dataset: dsa, split: test}
+display_names:                  # how the logs write a model (journal headings -> cell notes)
+  model_a: [Model-A]
+cells:                          # the cell matrix of the overview (models x datasets)
+  models: [model_a, model_b]
+  datasets: [dsa]
+test_names: [dsa_test]          # substrings of test-side names when the AttPatt adapter is not available

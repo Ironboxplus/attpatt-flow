@@ -9,3 +9,6 @@ docs/screenshots/real/
 PLAN.md
 config.local.yaml
 .env*
+.flowgraph/
+docs/test-logs/
+scan_patterns.local.txt
