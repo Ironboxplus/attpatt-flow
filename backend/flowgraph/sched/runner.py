@@ -297,9 +297,9 @@ def _not_ready(a: dict, st: Store, active: set[str], out_root: str) -> str | Non
         x = st.arrow(b)
         if x is None or x["state"] != "done":
             return f"after {b} ({x['state'] if x else 'not in the catalog'})"
-    waits = [u for u in a.get("waits_for") or [] if u in active]
-    if waits:
-        return "waits for unit " + ", ".join(waits)
+    # per-answer readiness (coordinator 2026-11-29): the arrow's own answer is finished when its sample unit has
+    # ended and its census is written; it does not wait for the rest of a generation chain (waits_for is kept for
+    # the report).  The chain's card stays busy through the free-card rules (the chain names it) and the card locks.
     gen_unit = f"attpatt-sample-{a['model']}-{a['suite']}-{a['tag']}"
     if gen_unit in active:
         return f"waits for unit {gen_unit}"

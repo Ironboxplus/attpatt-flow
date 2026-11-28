@@ -214,6 +214,44 @@ def test_waits_for_units_and_unfinished_answers(world):
     assert a12["id"] in [d["id"] for d in r["dispatched"]]
 
 
+def _chain_gen12(world, card: int):
+    """seed 12's answers queued in a generation chain on `card` (the sample unit not started yet)"""
+    world["host"].units[1]["active"] = "inactive"
+    world["procs"].remove(world["host"].procs[1])
+    world["host"].procs = list(world["procs"])
+    chain = (f"/usr/bin/bash -c bash tools/gen_chain.sh - {card} modela_1b:dsa_test:tmp/irl/arms_b0b1.txt:testb12:12 "
+             "modela_1b:dsa_test:tmp/irl/arms_b0b1.txt:testb14:14")
+    world["host"].units.append({"unit": "attpatt-testb-gen2x", "active": "active", "cmd": chain, "since": NOW - 3600})
+    world["procs"].append(chain)
+    world["host"].procs.append(chain)
+
+
+def test_ready_per_answer_and_never_on_a_card_a_chain_is_about_to_reuse(world):
+    """the arrow is ready once its own answer is finished (its sample unit ended, census written), not when the whole
+    generation chain ends; but in the ~10 s between two samples of the chain its card shows no memory and no lock,
+    and the chain still names it: the scheduler must not take it"""
+    path = _setup(world, sleep=0.5)
+    _chain_gen12(world, card=2)
+    _submit(world, path)
+    a12 = _by_seed(world)[12]
+    assert "attpatt-testb-gen2x" in a12["waits_for"]
+    m12 = world["out"] / GC / "modela_1b_testb12" / "dsa_test" / "modela_1b"
+    _w(m12 / "census.parquet", data=b"PAR1fakePAR1")           # sample 12 done; the chain goes on to 14 on card 2
+    world["host"].gpu_mem[2] = 0.0
+    world["host"].gpu_mem[6] = 20000.0                         # the only other pool card is busy
+    world["host"].locked = set()
+    r = _once(world)
+    assert a12["id"] not in r["waiting"], r["waiting"].get(a12["id"])          # ready: no wait for the whole chain
+    assert all(d["card"] != 2 for d in r["dispatched"])
+    cards = {c["card"]: c for c in r["cards"]}
+    assert not cards[2]["free"] and any("attpatt-testb-gen2x" in x for x in cards[2]["reasons"])
+    assert any("no free pool card" in x for x in r["not_dispatched"])
+    world["host"].gpu_mem[6] = 100.0                           # card 6 frees up: the arrows go there, not to 2
+    r = _once(world, now=NOW + 5)
+    assert r["dispatched"] and all(d["card"] == 6 for d in r["dispatched"])
+    _wait_ended(world, r["dispatched"][0]["id"])
+
+
 def test_idle_line_after_ten_minutes_with_nothing_ready(world, ):
     _setup(world)
     log = pathlib.Path(world["cfg"]["scheduler"]["work_dir"]) / "logs" / "sched.log"
