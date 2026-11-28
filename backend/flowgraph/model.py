@@ -74,6 +74,11 @@ class Node:
     group: str | None = None
     source: str = "adopted"          # adopted (scanned) / foreign (numbers from another machine) / produced
 
+    def __post_init__(self) -> None:
+        # every node carries all partition keys (notes / unclassified have none set)
+        p = self.partition or {}
+        self.partition = partition(p.get("model"), p.get("dataset"), p.get("split"), p.get("seeds"), p.get("range"))
+
     def validate(self) -> None:
         if self.kind not in NODE_KINDS:
             raise ValueError(f"{self.id}: kind {self.kind!r} not in {NODE_KINDS}")

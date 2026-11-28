@@ -37,6 +37,14 @@ def test_partition_normalises_seeds():
     assert p["range"] == "all"
 
 
+def test_every_node_has_a_complete_partition():
+    # notes and unclassified nodes carry no model / dataset; the web view still reads partition.seeds
+    n = model.Node(id="n_x", kind="note", label="logs")
+    assert n.partition == model.partition()
+    m = model.Node(id="n_y", kind="answers", label="y", partition={"model": "m1"})
+    assert m.partition == model.partition("m1")
+
+
 def test_node_and_arrow_validation():
     n = model.Node(id="n_x", kind="answers", label="x")
     n.validate()

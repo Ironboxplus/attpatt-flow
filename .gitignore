@@ -12,3 +12,5 @@ config.local.yaml
 .flowgraph/
 docs/test-logs/
 scan_patterns.local.txt
+web/playwright-report/
+web/test-results/
