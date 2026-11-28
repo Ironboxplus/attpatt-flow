@@ -356,6 +356,40 @@ def test_status_and_cancel(world):
     _wait_ended(world, a[11]["id"])
 
 
+def test_loop_logs_a_failed_round_and_stops_after_five_in_a_row(world, monkeypatch):
+    _setup(world)
+    calls = []
+
+    def boom(*a, **k):
+        calls.append(1)
+        raise RuntimeError("host read broke")
+    monkeypatch.setattr(runner, "run_once", boom)
+    rc = runner.run(world["cfg"], str(world["out"]), lambda: world["host"], allow_gpu=True, interval=0)
+    assert rc == 1 and len(calls) == 5
+    log = (pathlib.Path(world["cfg"]["scheduler"]["work_dir"]) / "logs" / "sched.log").read_text(encoding="utf-8")
+    assert log.count("ERROR round") == 5 and "host read broke" in log and "stopping after 5" in log
+    assert "last ERROR" in runner.brief(world["cfg"])
+
+
+def test_status_brief_one_line_summary(world):
+    """for a watcher with one ssh call: counts per state, running arrows with cards, the last IDLE line, failures"""
+    _submit(world, _setup(world, mode="fail", sleep=1))
+    _once(world)
+    a11 = _by_seed(world)[11]
+    b = runner.brief(world["cfg"])
+    assert "planned 1" in b and ("running 1" in b or "submitted 1" in b)
+    assert f"{a11['id']} card 2" in b and "last IDLE: none" in b and "failed: none" in b
+    _wait_ended(world, a11["id"])
+    _once(world, now=NOW + 30)
+    world["host"].units[1]["active"] = "inactive"
+    _once(world, now=NOW + 700)                                 # card 6 idle (12 waits for its census) ...
+    _once(world, now=NOW + 1400)                                # ... for more than 10 minutes
+    b = runner.brief(world["cfg"])
+    assert "failed 1" in b and f"{a11['id']}: rc 3" in b and "running: none" in b
+    assert "last IDLE: [" in b and "IDLE card" in b
+    assert b.count("\n") <= 1
+
+
 # ---------------------------------------------------------------------------------------------------- executor, systemd
 def test_executor_runs_the_params_and_writes_rc_and_log(tmp_path):
     from flowgraph.sched import executor

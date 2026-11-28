@@ -438,8 +438,23 @@ def _idle(cfg: dict, st: Store, cs: list[dict], ready_left: bool, waiting: dict,
 
 def run(cfg: dict, out_root: str, host_fn, allow_gpu: bool, interval: float = 20.0, once: bool = False,
         max_dispatch: int | None = None) -> int:
+    """rounds every `interval` s; a round that raises is logged (ERROR round) and the next round runs; five failed
+    rounds in a row stop the loop (rc 1: the unit ends failed, visible to the watcher).  Arrows are never retried."""
+    errors = 0
     while True:
-        r = run_once(cfg, out_root, host_fn(), allow_gpu, max_dispatch=max_dispatch)
+        try:
+            r = run_once(cfg, out_root, host_fn(), allow_gpu, max_dispatch=max_dispatch)
+            errors = 0
+        except Exception as e:                                          # noqa: BLE001
+            errors += 1
+            _log(cfg, f"ERROR round {errors} in a row: {type(e).__name__}: {str(e)[:300]}", time.time())
+            if once:
+                raise
+            if errors >= 5:
+                _log(cfg, "ERROR stopping after 5 failed rounds in a row", time.time())
+                return 1
+            time.sleep(interval)
+            continue
         if once:
             print(json.dumps({k: r[k] for k in ("dispatched", "not_dispatched", "waiting", "idle")}, default=str,
                              ensure_ascii=False, indent=1))
@@ -460,6 +475,36 @@ def status(cfg: dict, host: hosts.HostView | None, now: float | None = None) -> 
                 "cards": cards(cfg, host, st, now) if host is not None else [], "idle": st.idle_get()}
     finally:
         st.close()
+
+
+def brief(cfg: dict) -> str:
+    """one line for a watcher (no machine reads): counts per state || running arrows with their cards || the last
+    IDLE line of the scheduler log || failed arrows with reasons"""
+    st = store_of(cfg)
+    try:
+        arrows = st.arrows()
+    finally:
+        st.close()
+    counts = Counter(a["state"] for a in arrows)
+    run = [f"{a['id']} card {a['card']} {a.get('model')} {a.get('suite')} {a.get('tag')}"
+           for a in arrows if a["state"] in ("submitted", "running")]
+    fail = [f"{a['id']}: {(a['reason'] or '').splitlines()[0][:160] if a['reason'] else '-'}"
+            for a in arrows if a["state"] in ("failed", "blocked")]
+    last, err = "none", None
+    try:
+        with open(os.path.join(_s(cfg)["work_dir"], "logs", "sched.log"), encoding="utf-8") as f:
+            lines = f.read().splitlines()
+        idle = [x.strip() for x in lines if " IDLE card " in x]
+        errs = [x.strip() for x in lines if "] ERROR " in x]
+        last = idle[-1] if idle else "none"
+        err = errs[-1] if errs else None
+    except OSError:
+        pass
+    return (" | ".join(f"{k} {counts.get(k, 0)}" for k in STATES)
+            + " || running: " + ("; ".join(run) or "none")
+            + " || last IDLE: " + last
+            + " || failed: " + ("; ".join(fail) or "none")
+            + (f" || last ERROR: {err}" if err else ""))
 
 
 def retry(cfg: dict, aid: str, reason: str) -> None:

@@ -52,6 +52,8 @@ def _sched(a) -> int:
         elif a.cmd == "run":
             runner.run(cfg, a.root, lambda: _host(a.host_json, cfg), allow_gpu=a.allow_gpu == "1",
                        interval=a.interval, once=a.once, max_dispatch=a.max_dispatch)
+        elif a.cmd == "status" and a.brief:
+            print(runner.brief(cfg))
         elif a.cmd == "status":
             s = runner.status(cfg, _host(a.host_json, cfg) if not a.no_host else None)
             print(json.dumps(s, ensure_ascii=False, indent=1, default=str))
@@ -131,6 +133,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--config")
     p.add_argument("--host-json")
     p.add_argument("--no-host", action="store_true", help="scheduler status without reading the machine")
+    p.add_argument("--brief", action="store_true", help="one line: counts, running arrows + cards, last IDLE, failures")
     p = sub.add_parser("snapshot")
     p.add_argument("root")
     p.add_argument("--out", required=True)
