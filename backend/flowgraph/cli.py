@@ -7,7 +7,10 @@
   status --out-root DIR --out STATUS.json
   snapshot ROOT --out LISTING.txt ;  snapdiff A.txt B.txt ;  invdiff INV_A.json INV_B.json
   sync [--status] [--skip-remote] [--config C]      (local machine; needs config.local.yaml)
-  plan REQUEST.md --dry-run --root OUT [--config C] [--json PLAN.json] [--count-rows]   (scheduler, read-only)"""
+  plan REQUEST.md --dry-run --root OUT [--config C] [--json PLAN.json] [--count-rows]   (scheduler, read-only)
+  prefill-check REQUEST.md --root OUT [--config C] [--json J]                           (read-only)
+  submit REQUEST.md --root OUT [--config C] ;  run [--once] [--allow-gpu 0|1] --root OUT [--config C]
+  status [--config C] ;  retry ARROW --reason R [--config C] ;  cancel REQUEST_ID [--stop] [--config C]"""
 from __future__ import annotations
 
 import argparse
@@ -26,6 +29,44 @@ def _write_json(path: str, obj) -> None:
     os.replace(path + ".tmp", path)
 
 
+def _host(host_json: str | None, cfg: dict):
+    """the live host view, or one from a file (tests)"""
+    from .sched import hosts
+    if not host_json:
+        return hosts.HostView.collect(cfg)
+    with open(host_json, encoding="utf-8") as f:
+        h = json.load(f)
+    return hosts.HostView(units=h["units"], procs=h["procs"], gpu_mem={int(k): v for k, v in h["gpu_mem"].items()},
+                          locked=set(h.get("locked") or []), claims=set(h.get("claims") or []),
+                          box_cap=h.get("box_cap"), box_held=h.get("box_held", 0))
+
+
+def _sched(a) -> int:
+    """submit / run / status (scheduler) / retry / cancel"""
+    from .sched import runner
+    cfg = config.load(a.config)
+    try:
+        if a.cmd == "submit":
+            r = runner.submit(a.request, cfg, a.root, _host(a.host_json, cfg), req_now=a.now)
+            print(f"submitted {r['request']}: {r['new']} new arrows, {r['existing']} already in the catalog")
+        elif a.cmd == "run":
+            runner.run(cfg, a.root, lambda: _host(a.host_json, cfg), allow_gpu=a.allow_gpu == "1",
+                       interval=a.interval, once=a.once)
+        elif a.cmd == "status":
+            s = runner.status(cfg, _host(a.host_json, cfg) if not a.no_host else None)
+            print(json.dumps(s, ensure_ascii=False, indent=1, default=str))
+        elif a.cmd == "retry":
+            runner.retry(cfg, a.arrow, a.reason)
+            print(f"{a.arrow} planned again")
+        elif a.cmd == "cancel":
+            runner.cancel(cfg, a.request_id, stop=a.stop)
+            print(f"{a.request_id} cancelled")
+    except runner.Refused as e:
+        print(f"{a.cmd}: refused: {e}", file=sys.stderr)
+        return 2
+    return 0
+
+
 def _plan(a) -> int:
     """plan REQUEST --dry-run: inventory (read-only) + host view (read-only) -> plan, printed.  Nothing else exists
     in this step: without --dry-run the command refuses."""
@@ -36,14 +77,7 @@ def _plan(a) -> int:
         return 2
     cfg = config.load(a.config)
     req = request.load(a.request, cfg, now=a.now)
-    if a.host_json:
-        with open(a.host_json, encoding="utf-8") as f:
-            h = json.load(f)
-        host = hosts.HostView(units=h["units"], procs=h["procs"], gpu_mem={int(k): v for k, v in h["gpu_mem"].items()},
-                              locked=set(h.get("locked") or []), claims=set(h.get("claims") or []),
-                              box_cap=h.get("box_cap"), box_held=h.get("box_held", 0))
-    else:
-        host = hosts.HostView.collect(cfg)
+    host = _host(a.host_json, cfg)
     root = request.attpatt_root(cfg)
     ad = attpatt.load(root, cfg.get("test_names"))
     g = scan_out.inventory(a.root, cfg, adapter=ad, proc_cmdlines=host.procs, count_rows=a.count_rows,
@@ -91,9 +125,12 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--data", required=True)
     p.add_argument("--host", default="127.0.0.1")
     p.add_argument("--port", type=int, default=8765)
-    p = sub.add_parser("status")
-    p.add_argument("--out-root", required=True)
-    p.add_argument("--out", required=True)
+    p = sub.add_parser("status", help="with --out-root/--out: output status JSON; else the scheduler's status")
+    p.add_argument("--out-root")
+    p.add_argument("--out")
+    p.add_argument("--config")
+    p.add_argument("--host-json")
+    p.add_argument("--no-host", action="store_true", help="scheduler status without reading the machine")
     p = sub.add_parser("snapshot")
     p.add_argument("root")
     p.add_argument("--out", required=True)
@@ -123,12 +160,35 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--root", required=True, help="output root of the experiment machine (read-only)")
     p.add_argument("--json", help="also write the list as JSON here (outside the output root)")
     p.add_argument("--now", help="'YYYY-MM-DD HH:MM' UTC instead of the clock (tests)")
+    p = sub.add_parser("submit")
+    p.add_argument("request")
+    p.add_argument("--config")
+    p.add_argument("--root", required=True)
+    p.add_argument("--host-json")
+    p.add_argument("--now", help="'YYYY-MM-DD HH:MM' UTC for the request's written time check (tests)")
+    p = sub.add_parser("run")
+    p.add_argument("--config")
+    p.add_argument("--root", required=True)
+    p.add_argument("--host-json")
+    p.add_argument("--once", action="store_true")
+    p.add_argument("--allow-gpu", choices=("0", "1"), default="0")
+    p.add_argument("--interval", type=float, default=20.0)
+    p = sub.add_parser("retry")
+    p.add_argument("arrow")
+    p.add_argument("--reason", required=True)
+    p.add_argument("--config")
+    p = sub.add_parser("cancel")
+    p.add_argument("request_id")
+    p.add_argument("--stop", action="store_true", help="also stop the request's running units (by unit name)")
+    p.add_argument("--config")
     a = ap.parse_args(argv)
 
     if a.cmd == "plan":
         return _plan(a)
     if a.cmd == "prefill-check":
         return _prefill_check(a)
+    if a.cmd in ("submit", "run", "retry", "cancel") or (a.cmd == "status" and not a.out_root):
+        return _sched(a)
 
     if a.cmd == "inventory":
         cfg = config.load(a.config)

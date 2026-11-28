@@ -72,6 +72,12 @@ def _log_rows(out_root: str, prefill_rel: str) -> tuple[bool, int | None, str | 
     return bool(tail) and tail[-1].strip() == "done", rows, p
 
 
+def _parts_after(out_root: str, prefill_rel: str, since: float) -> bool:
+    """the directory's rescore parts were all written after `since` (none before)"""
+    parts = glob.glob(os.path.join(out_root, prefill_rel, "*", "rescore_*.parquet"))
+    return bool(parts) and min(os.path.getmtime(p) for p in parts) >= since
+
+
 def _has_parts(out_root: str, prefill_rel: str) -> bool:
     """any rescore parquet part in the prefill output (what a resumed rescore would keep)"""
     return bool(glob.glob(os.path.join(out_root, prefill_rel, "*", "rescore_*.parquet")))
@@ -471,6 +477,10 @@ def _prefill_state(by_path: dict, ans: dict, out_root: str, name: str, new_base:
     def unchecked(n):
         return n.status in ("ok", "partial") and "prefill_check" not in n.metrics
 
+    def written_by(rel, since):
+        """every rescore part of the directory is newer than the chain's start: the chain's own work in progress"""
+        return since is not None and _parts_after(out_root, rel, since)
+
     def matches(n):
         c = n.metrics.get("prefill_check") or {}
         return ans["state"] == "done" and n.status == "ok" and c.get("verdict") == "match"
@@ -500,6 +510,9 @@ def _prefill_state(by_path: dict, ans: dict, out_root: str, name: str, new_base:
             return {"state": "unchecked", "node": tn.id, **q, "reason": "rows not checked against the answers"}
         if matches(tn):
             return done(t_rel, tn, "rows match the answers")
+        if written_by(t_rel, queued.get("since")):
+            return {"state": "running", "node": tn.id, **q,
+                    "note": "half-written by the chain (its rows are newer than the chain's start)"}
         # the rescore resumes from the parquet parts in its output directory, keyed by question, arm and action (not
         # by the answer text), so the chain would keep rows computed from other answers
         why = info(t_rel, tn)

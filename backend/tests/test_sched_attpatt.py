@@ -74,6 +74,19 @@ def test_answer_keys_same_as_the_rescore_collect_on_a_real_run():
 
 
 @need_root
+def test_model_spec_same_as_expc_model_table():
+    """the prefill executor's name=path@maxlen equals expc.machines.model_table for every model of the table"""
+    sys.path.insert(0, ROOT)
+    from expc import machines  # type: ignore
+    from flowgraph.sched import settings
+    cfg = {"scheduler": {"attpatt_root": ROOT, "model_table": "tmp/irl/v100_screen_arms.sh"}}
+    table = machines.model_table(os.path.join(ROOT, "tmp", "irl", "v100_screen_arms.sh"))
+    for m, v in table.items():
+        assert settings.model_spec(m, cfg)[0] == f"{m}={v['path']}@{v['max_model_len']}", m
+    assert {"qwen3_4b", "gemma4_e4b", "qwen25_7b", "qwen35_4b"} <= set(table)
+
+
+@need_root
 def test_gate_same_as_fallback():
     from flowgraph.sched import request
     texts = ["写入时间：2026-01-01 00:00 UTC\n## 主判定\nx\n## 样本\ny\n## 预计\nz\n",

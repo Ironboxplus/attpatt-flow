@@ -58,6 +58,27 @@ def model_block(path: str, model: str) -> dict:
     return {"default_line": default, "default": lines[default - 1] if default else None, "block": block}
 
 
+def model_spec(model: str, cfg: dict) -> tuple[str, str]:
+    """('name=path@maxlen', source) for the prefill executor, read from the model table like expc.machines.model_table
+    (MPATH on the model's case line, MAXLEN in its block, else the table's default)"""
+    mt_rel, mt = _rel(cfg, "model_table")
+    mb = model_block(mt, model)
+    if not mb["block"]:
+        raise ValueError(f"{model} is not in the model table {mt_rel}")
+    first = min(mb["block"])
+    path = re.search(r"MPATH=(\S+)", mb["block"][first]).group(1)
+    n, m = _find(mb["block"], r"\bMAXLEN=(\d+)")
+    src = f"{mt_rel}:{first}"
+    if m:
+        maxlen = int(m.group(1))
+        src += f",{n}"
+    else:
+        dm = re.search(r"MAXLEN=(\d+)", mb["default"] or "")
+        maxlen = int(dm.group(1)) if dm else DEFAULT_MAXLEN
+        src += f",{mb['default_line']}"
+    return f"{model}={path}@{maxlen}", src
+
+
 def _find(block: dict[int, str], pattern: str) -> tuple[int | None, re.Match | None]:
     for n, l in block.items():
         m = re.search(pattern, l)

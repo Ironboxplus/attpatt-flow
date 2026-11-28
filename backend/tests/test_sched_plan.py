@@ -571,3 +571,28 @@ def test_prefill_estimate_skips_other_engines_and_resumed_runs(world):
     p = _plan(world)
     pf = next(a for a in p["arrows"] if a["type"] == "prefill" and a["seed"] == 14)
     assert pf["estimate"]["seconds"] is None                     # the only measured prefill was made on box-b
+
+
+def _chain_into_new_base(world, since: float):
+    """a hand chain that prefills seed 11 into the output base (as a manual chain started with the new base)"""
+    op = world["out"].as_posix()
+    cmd = (f"/usr/bin/bash -c ( bash tools/prefill_chain.sh - 4 {op}/{NEW} modela_1b=/models/modela@40960 "
+           f"{op}/{GC}/modela_1b_testb11/dsa_test )")
+    world["host"].units.append({"unit": "attpatt-testb-pf4x", "active": "active", "cmd": cmd, "since": since})
+    return world["out"] / NEW / f"{GC}__modela_1b_testb11__dsa_test"
+
+
+def test_half_written_output_of_a_hand_chain_is_running_not_a_conflict(world):
+    """a directory the chain created after it started is its work in progress; one that was there before it started
+    holds rows the chain would resume from (conflict)"""
+    _new_base(world)
+    _other_rows_11(world)
+    d = _chain_into_new_base(world, since=T0 + 1000)
+    _w(d / "log_modela_1b_0.txt", "INFO engine start\n[2/4] 100 tok/s, writer queue 0\n", mtime=T0 + 1100)
+    rescore(d, [row(x, arm, t) for (x, arm), t in list(ANS.items())[:2]], sub="modela_1b")
+    os.utime(d / "modela_1b" / "rescore_0_0000.parquet", (T0 + 1100, T0 + 1100))
+    it = _items(_plan(world))[("modela_1b", "dsa_test", 11)]
+    assert it["prefill"]["state"] == "running" and it["prefill"]["unit"] == "attpatt-testb-pf4x", it["prefill"]
+    world["host"].units[-1]["since"] = T0 + 5000                  # the same rows, but older than the chain
+    it = _items(_plan(world))[("modela_1b", "dsa_test", 11)]
+    assert it["prefill"]["state"] == "conflict"

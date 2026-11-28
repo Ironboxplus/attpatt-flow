@@ -40,6 +40,15 @@ scheduler:                      # flowgraph plan / submit (experiment machine on
   generate_root: gen_root       # output directories under out_root
   prefill_root: prefill_root    # new prefills are written only here
   prefill_roots_adopt: []       # older bases, read only: a prefill there is reused only when its rows match its answers
+  work_dir: /data/exp/flow_work # catalog (sched.sqlite), arrows/<id>/ (params.json, run.log, rc), logs/sched.log
+  backend: systemd              # systemd (sudo systemd-run per arrow) | local (tests)
+  unit_prefix: exp-flow-        # unit = <prefix><arrow id, 12 hex>
+  run_as: runner                # the units' user
+  python: /data/venvs/py/bin/python
+  code_dir: /data/exp/flowgraph/code
+  claim_grace_s: 180            # a card the scheduler just started a unit on stays taken this long
+  idle_alarm_s: 600             # IDLE line in logs/sched.log when a pool card idles this long with nothing ready
+  prefix_tokens: 128            # answer tokens rescored per answer
   dispatch_env: tools/dispatch_env.txt          # paths inside attpatt_root
   model_table: tools/model_table.sh
   generate_launcher: tools/generate.sh

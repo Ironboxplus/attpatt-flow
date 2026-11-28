@@ -76,7 +76,8 @@ class HostView:
             active = p[2] if len(p) > 2 else "?"
             cmd = _run(["systemctl", "show", "-p", "ExecStart", "--value", p[0]], errors)
             m = re.search(r"argv\[\]=(.*?) ; ignore_errors", cmd, re.S)
-            units.append({"unit": name, "active": active, "cmd": (m.group(1) if m else cmd).strip()})
+            since = unit_since(_run(["systemctl", "show", "-p", "ActiveEnterTimestamp", "--value", p[0]], errors))
+            units.append({"unit": name, "active": active, "cmd": (m.group(1) if m else cmd).strip(), "since": since})
         procs = []
         for p in glob.glob("/proc/[0-9]*/cmdline"):
             try:
@@ -105,6 +106,20 @@ class HostView:
             cap = int(m.group()) if m else None
         return cls(units=units, procs=procs, gpu_mem=mem, locked=locked, claims=set(), box_cap=cap, box_held=held,
                    errors=errors)
+
+
+def unit_since(text: str) -> float | None:
+    """epoch of systemd's ActiveEnterTimestamp ('Sat 2026-11-28 21:35:52 UTC'; local time when the zone is not UTC)"""
+    import calendar
+    import time as _t
+    p = text.split()
+    if len(p) < 3:
+        return None
+    try:
+        st = _t.strptime(f"{p[1]} {p[2]}", "%Y-%m-%d %H:%M:%S")
+    except ValueError:
+        return None
+    return float(calendar.timegm(st)) if (len(p) < 4 or p[3] == "UTC") else _t.mktime(st)
 
 
 def _run(cmd: list[str], errors: list[str]) -> str:
@@ -233,7 +248,8 @@ def hand_queue(host: HostView, out_root: str, cfg: dict) -> dict:
                     for j in seg[i + 5:]:
                         rel = _rel_to(j, out_root)
                         if rel:
-                            pre.append({"run": rel, "card": card, "unit": u["unit"], "base": base})
+                            pre.append({"run": rel, "card": card, "unit": u["unit"], "base": base,
+                                        "since": u.get("since")})
     return {"generate": gen, "prefill": pre}
 
 
