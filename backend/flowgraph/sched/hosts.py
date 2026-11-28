@@ -208,7 +208,7 @@ def _rel_to(path: str, root: str) -> str | None:
 
 def hand_queue(host: HostView, out_root: str, cfg: dict) -> dict:
     """generate jobs and prefill runs named by active hand chains (config generate_chain_script, prefill_chain_script):
-    {"generate": [{model, suite, arms, tag, seed, first_n, card, unit}], "prefill": [{run, card, unit}]}
+    {"generate": [{model, suite, arms, tag, seed, first_n, card, unit}], "prefill": [{run, card, unit, base}]}
     (a chain runs its items in order; which of them are already done is read from the outputs, not from here)"""
     s = cfg.get("scheduler") or {}
     gchain, pchain = s.get("generate_chain_script"), s.get("prefill_chain_script")
@@ -229,10 +229,11 @@ def hand_queue(host: HostView, out_root: str, cfg: dict) -> dict:
                                         "unit": u["unit"]})
                 elif pchain and base == pchain and i + 4 < len(seg):
                     card = int(seg[i + 2]) if seg[i + 2].isdigit() else None
+                    base = _rel_to(seg[i + 3], out_root)          # the chain's output base
                     for j in seg[i + 5:]:
                         rel = _rel_to(j, out_root)
                         if rel:
-                            pre.append({"run": rel, "card": card, "unit": u["unit"]})
+                            pre.append({"run": rel, "card": card, "unit": u["unit"], "base": base})
     return {"generate": gen, "prefill": pre}
 
 

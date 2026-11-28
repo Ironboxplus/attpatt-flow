@@ -1,6 +1,7 @@
 """Scheduler helpers against the AttPatt checkout (skipped without ATTPATT_ROOT) and the live host view (skipped
 unless FLOWGRAPH_LIVE=1 with FLOWGRAPH_LOCKS_DIR and FLOWGRAPH_POOL set; read-only: systemctl list / show, /proc,
 nvidia-smi query, flock probe)."""
+import glob
 import os
 import sys
 
@@ -40,6 +41,36 @@ def test_env_sha_same_as_expc(tmp_path):
         if f.startswith("dispatch_env") and f.endswith(".txt"):
             p = os.path.join(irl, f)
             assert settings.env_sha(p) == combos.env_sha(p), f
+
+
+def _collect_vs_ours(answers_dir):
+    sys.path.insert(0, ROOT)
+    from tmp.irl import answer_rescore  # type: ignore
+    from flowgraph import prefill_check
+    shards = sorted(glob.glob(os.path.join(str(answers_dir), "gen", "*")))
+    theirs = {}
+    for x in answer_rescore.collect(shards)[0]:
+        theirs.setdefault((x["key"], x["arm"]), []).append(x["out"])
+    ours, _ = prefill_check.run_answers(str(answers_dir))
+    return theirs, ours
+
+
+@need_root
+def test_answer_keys_same_as_the_rescore_collect(tmp_path):
+    """the validator's (key, arm) -> answer tokens equals the rescore's own collect() (the rows it keys)"""
+    pytest.importorskip("pandas")
+    from test_prefill_check import ANS, details
+    a = tmp_path / "m"
+    details(a, ANS)
+    theirs, ours = _collect_vs_ours(a)
+    assert ours == theirs and len(ours) == 4
+
+
+@pytest.mark.skipif(not os.environ.get("FLOWGRAPH_LIVE_ANSWERS") or not ROOT,
+                    reason="needs FLOWGRAPH_LIVE_ANSWERS (a real answers directory) and ATTPATT_ROOT")
+def test_answer_keys_same_as_the_rescore_collect_on_a_real_run():
+    theirs, ours = _collect_vs_ours(os.environ["FLOWGRAPH_LIVE_ANSWERS"])
+    assert ours == theirs and len(ours) > 0
 
 
 @need_root

@@ -120,8 +120,8 @@ def _dispatch_sha(out_root: str, run_suite_rel: str) -> str | None:
     return S.env_sha(p) if os.path.isfile(p) else None
 
 
-def _estimate(g: M.Graph, model: str, suite: str, kind: str, engine: str, out_root: str,
-              arms: set | None = None) -> dict:
+def _estimate(g: M.Graph, model: str, suite: str, kind: str, engine: str, out_root: str, cfg: dict | None = None,
+              arms: set | None = None, target: str | None = None) -> dict:
     """measured wall time of the latest finished run of the same model and suite on this machine; runs with the same
     arms first (a run with more arms takes longer), any arms only when none has the same"""
     if arms is not None:
@@ -132,11 +132,83 @@ def _estimate(g: M.Graph, model: str, suite: str, kind: str, engine: str, out_ro
         if other["seconds"] is not None:
             other["source"] += " [other arms]"
         return other
-    return _estimate_pass(g, model, suite, kind, engine, out_root, None)
+    same = _estimate_pass(g, model, suite, kind, engine, out_root, None, cfg)
+    if kind == "prefill" and same["seconds"] is None and target:
+        return _rate_estimate(g, model, suite, engine, out_root, cfg or {}, target) or same
+    return same
+
+
+_TOKS = re.compile(r"(\d+) tok/s; (\d+) rows written")
+
+
+def _census_tokens(out_root: str, model_rel: str, cut: int) -> int | None:
+    """tokens a prefill of these answers scores: per answer the prompt (census n_in) + the answer up to the cut"""
+    try:
+        import pyarrow.parquet as pq  # type: ignore
+        t = pq.read_table(os.path.join(out_root, model_rel, "census.parquet"), columns=["n_in", "n_out"]).to_pydict()
+    except Exception:                                   # noqa: BLE001 (missing / unreadable = unknown)
+        return None
+    return sum(int(i) + min(int(o), cut) for i, o in zip(t["n_in"], t["n_out"]))
+
+
+def _rate_estimate(g: M.Graph, model: str, suite: str, engine: str, out_root: str, cfg: dict,
+                   target: str) -> dict | None:
+    """tokens to score / the measured speed (log 'tok/s') of the model's latest single-pass prefill on this engine
+    (any suite), plus that run's start-up time (its wall time minus its own tokens / speed).  Tokens from the target
+    run's census, else from the latest finished run of the same model and suite on this engine."""
+    cut = int((cfg.get("scheduler") or {}).get("prefix_tokens", 128))
+    targets = [target] + [n.paths[0] for n in sorted(g.nodes.values(), key=lambda n: n.updated or "", reverse=True)
+                          if n.kind == "answers" and n.status == "ok" and n.machine == engine and n.paths
+                          and n.partition.get("model") == model and f"/{suite}/" in f"/{n.paths[0]}/"]
+    tokens, t_from = None, None
+    for t in targets:
+        tokens = _census_tokens(out_root, t, cut)
+        if tokens is not None:
+            t_from = t
+            break
+    if tokens is None:
+        return None
+    best = None
+    for n in g.nodes.values():
+        if n.kind != "prefill" or n.status != "ok" or not n.paths or n.partition.get("model") != model:
+            continue
+        p = n.paths[0].replace("\\", "/")
+        if not _single_pass(n, out_root, p, engine, cfg):
+            continue
+        _d, _w, log = _log_rows(out_root, p)
+        with open(log, "rb") as f:
+            m = list(_TOKS.finditer(f.read().decode("utf-8", "replace")))
+        wall, _how = _prefill_seconds(out_root, p)
+        src_tokens = _census_tokens(out_root, f"{os.path.basename(p).replace('__', '/')}/{model}", cut)
+        if not m or wall is None or src_tokens is None:
+            continue
+        if best is None or (n.updated or "") > (best[0].updated or ""):
+            best = (n, int(m[-1].group(1)), wall, src_tokens)
+    if best is None:
+        return None
+    n, rate, wall, src_tokens = best
+    start = max(0.0, wall - src_tokens / rate)
+    return {"seconds": round(tokens / rate + start),
+            "source": f"{tokens} tokens ({t_from} census, answers cut at {cut}) / {rate} tok/s + {start:.0f} s start-up "
+                      f"({n.paths[0]}, single pass)"}
+
+
+def _single_pass(n: M.Node, out_root: str, p: str, engine: str, cfg: dict | None) -> bool:
+    """a prefill whose log names this engine (a log without a known prefix may come from another machine with the
+    same layout) and that scored every row it holds in one run (not a resume over older rows)"""
+    if _engine_of_log(out_root, p, cfg or {}) != engine:
+        return False
+    _done, written, _log = _log_rows(out_root, p)
+    have = (n.metrics.get("prefill_check") or {}).get("rows")
+    if have is None:
+        have = _parquet_rows(out_root, p)
+    return written is not None and (have is None or written >= have)
 
 
 def _estimate_pass(g: M.Graph, model: str, suite: str, kind: str, engine: str, out_root: str,
-                   arms: set | None) -> dict:
+                   arms: set | None, cfg: dict | None = None) -> dict:
+    """prefill: only directories whose log names this engine (or none) and that scored every row in one pass (a
+    resumed run that kept earlier rows logs fewer rows written than it holds and measures only the engine start)"""
     best = None
     for n in g.nodes.values():
         if n.kind != kind or n.status != "ok" or n.machine != engine or not n.paths:
@@ -151,6 +223,8 @@ def _estimate_pass(g: M.Graph, model: str, suite: str, kind: str, engine: str, o
         if kind == "answers":
             sec = n.metrics.get("wall_seconds")
         else:
+            if not _single_pass(n, out_root, p, engine, cfg):
+                continue
             sec, how = _prefill_seconds(out_root, p)
         if sec is None:
             continue
@@ -185,6 +259,46 @@ def _prefill_seconds(out_root: str, prefill_rel: str) -> tuple[float | None, str
     if start > end:                                   # the log began last year
         start = calendar.timegm((year - 1,) + _t.gmtime(start)[1:6] + (0, 0, 0))
     return max(0.0, end - start), "first log time stamp to the log's last write"
+
+
+def _runs(req: R.Request, cfg: dict):
+    s, spec = cfg["scheduler"], req.spec
+    for mo in spec["models"]:
+        for su in spec["suites"]:
+            for k in spec["seeds"]:
+                tag = R.tag_of(spec, k)
+                yield mo, su, k, tag, f"{s['generate_root']}/{mo}_{tag}/{su}"
+
+
+def prefill_bases(cfg: dict) -> list[str]:
+    """output base first, then the adopted (read-only) old bases"""
+    s = cfg["scheduler"]
+    return [s["prefill_root"]] + [b for b in (s.get("prefill_roots_adopt") or []) if b != s["prefill_root"]]
+
+
+def prefill_rels(req: R.Request, cfg: dict) -> set[str]:
+    """every prefill directory the request's runs may have (each base): the inventory checks these rows"""
+    return {f"{b}/{suite_rel.replace('/', '__')}" for *_, suite_rel in _runs(req, cfg) for b in prefill_bases(cfg)}
+
+
+def check_request(req: R.Request, cfg: dict, out_root: str) -> list[dict]:
+    """the validator on every existing prefill directory of the request's runs, in every base (read only)"""
+    from flowgraph import prefill_check
+    out = []
+    for mo, su, k, tag, suite_rel in _runs(req, cfg):
+        for b in prefill_bases(cfg):
+            rel = f"{b}/{suite_rel.replace('/', '__')}"
+            d = os.path.join(out_root, rel)
+            if not os.path.isdir(d):
+                continue
+            r = prefill_check.check(d, os.path.join(out_root, suite_rel, mo))
+            done, written, _log = _log_rows(out_root, rel)
+            out.append({"model": mo, "suite": su, "seed": k, "tag": tag, "base": b, "path": rel,
+                        "made": _engine_of_log(out_root, rel, cfg), "log_done": done, "rows_written_log": written,
+                        **{x: r[x] for x in ("verdict", "rows", "answers", "matched", "tie_tolerated", "mismatched",
+                                             "extra", "missing", "duplicate_answers", "cut", "runs_in_rows",
+                                             "examples", "reason")}})
+    return out
 
 
 def plan_generate(req: R.Request, g: M.Graph, host: hosts.HostView, cfg: dict, out_root: str) -> dict:
@@ -246,7 +360,7 @@ def plan_generate(req: R.Request, g: M.Graph, host: hosts.HostView, cfg: dict, o
                 gen_id = None
                 if ans["state"] == "plan":
                     gen_id = generate_arrow_id(g, mo, su, k, req, settings_key[mo]["key"], cfg)
-                    est = _estimate(g, mo, su, "answers", engine, out_root, need_arms)
+                    est = _estimate(g, mo, su, "answers", engine, out_root, arms=need_arms)
                     arrows.append({"id": gen_id, "type": "generate", "model": mo, "suite": su, "seed": k, "tag": tag,
                                    "gpu": 1, "questions": "all", "arms": parse_arms(cfg, arms_text),
                                    "arms_file": spec["arms_file"], "output": model_rel, "unit": unit,
@@ -254,21 +368,23 @@ def plan_generate(req: R.Request, g: M.Graph, host: hosts.HostView, cfg: dict, o
                                    "estimate": est, "answers_expected": None})
                     ans["arrow"] = gen_id
                 if spec.get("prefill"):
-                    item["prefill"] = _prefill_state(g, by_path.get(pre_rel, []), ans, out_root, pre_rel, suite_rel,
+                    item["prefill"] = _prefill_state(by_path, ans, out_root, os.path.basename(pre_rel),
+                                                     s["prefill_root"], list(s.get("prefill_roots_adopt") or []),
                                                      qpre.get(suite_rel), cfg)
-                    item["prefill"]["path"] = pre_rel
+                    item["prefill"].setdefault("path", pre_rel)
                     if item["prefill"]["state"] == "plan":
                         src = ans.get("node")
                         inputs = [src] if src else [M.output_id(gen_id, "answers")] if gen_id else []
                         part = M.partition(mo, dataset, split, [k], "all")
-                        pid = M.arrow_id("prefill", inputs, {"dir": os.path.basename(pre_rel)}, part)
+                        pid = M.arrow_id("prefill", inputs, {"dir": os.path.basename(pre_rel),
+                                                             "base": s["prefill_root"]}, part)
                         waits = []
                         if ans["state"] in ("running", "queued"):
                             waits.append(ans.get("unit") or "")
                         arrows.append({"id": pid, "type": "prefill", "model": mo, "suite": su, "seed": k, "tag": tag,
                                        "gpu": 1, "questions": "all", "input": suite_rel, "output": pre_rel,
                                        "launcher": s["prefill_launcher"], "after": [gen_id] if gen_id else [],
-                                       "waits_for": waits, "estimate": _estimate(g, mo, su, "prefill", engine, out_root)})
+                                       "waits_for": waits, "estimate": _estimate(g, mo, su, "prefill", engine, out_root, cfg=cfg, target=model_rel)})
                         item["prefill"]["arrow"] = pid
                 items.append(item)
     cards = hosts.card_status(host, cfg)
@@ -303,9 +419,12 @@ def _answers_state(g: M.Graph, nodes: list[M.Node], need_arms: set, engine: str,
         if n.status == "running":
             return {"state": "running", "unit": unit, "node": n.id}
         if n.status in ("ok", "legacy"):
-            why = []
             if n.machine != engine:
-                why.append(f"engine {n.machine} (request: {engine})")
+                # runs of another engine are reused only when the request names that engine (old design
+                # dataflow_scheduler_20261128.md 2.3 "engines"); kept as they are, never planned over automatically
+                return {"state": "foreign", "node": n.id,
+                        "reason": f"engine {n.machine} (request: {engine}): kept, not reused; a rerun needs a decision"}
+            why = []
             sha = _dispatch_sha(out_root, suite_rel)
             if sha != want_sha:
                 why.append("dispatch settings differ from the request's dispatch file")
@@ -325,47 +444,92 @@ def _answers_state(g: M.Graph, nodes: list[M.Node], need_arms: set, engine: str,
     return {"state": "plan", "node": None}
 
 
-def _prefill_state(g: M.Graph, nodes: list[M.Node], ans: dict, out_root: str, pre_rel: str, suite_rel: str,
+def _prefill_state(by_path: dict, ans: dict, out_root: str, name: str, new_base: str, old_bases: list[str],
                    queued: dict | None, cfg: dict) -> dict:
-    pre = [n for n in nodes if n.kind == "prefill"]
+    """the prefill of one run.  "done" only when an existing prefill's rows match the run's answers (inventory
+    check_prefill, flowgraph.prefill_check).  Order: a hand chain that names the run (it writes into its own base);
+    the output base (scheduler.prefill_root: never written over, an earlier attempt there needs a decision); the
+    adopted old bases (scheduler.prefill_roots_adopt: read only, a matching prefill there is reused); else a new
+    prefill into the output base."""
+    if ans["state"] == "foreign":
+        return {"state": "blocked", "reason": "its answers are foreign (another engine): not reused, no prefill planned"}
     if ans["state"] == "conflict":
         return {"state": "blocked", "reason": "its answers are a conflict"}
-    if pre:
-        n = pre[0]
-        done, rows, _log = _log_rows(out_root, pre_rel)
-        if ans["state"] != "done":
-            eng = _engine_of_log(out_root, pre_rel, cfg)
-            made = f"made on {eng}" if eng else "made elsewhere?"
-            if queued and not _has_parts(out_root, pre_rel):
-                return {"state": "queued", "unit": queued["unit"], "card": queued["card"], "node": n.id,
-                        "note": f"an earlier attempt ({made}) left no rows; the chain starts fresh"}
-            if queued:
-                # the rescore resumes from the parquet parts in its output directory, keyed by question, arm and
-                # action (not by the answer text), so the chain would keep rows computed from other answers
-                return {"state": "conflict", "unit": queued["unit"], "card": queued["card"], "node": n.id,
-                        "reason": f"queued in {queued['unit']}, but a prefill output already exists ({made}) and its "
-                                  "answers are not on this machine; the rescore would resume from it and keep rows "
-                                  "computed from other answers (move it aside before the chain reaches it)"}
-            return {"state": "conflict", "node": n.id,
-                    "reason": f"prefill output exists ({made}) but its answers are not on this machine; "
-                              "the planned prefill would write into it"}
-        if n.status == "running":
-            return {"state": "running", "node": n.id}
-        if n.status == "ok" and done:
-            want = ans.get("census_rows")
-            have = _parquet_rows(out_root, pre_rel)
-            src = "parquet"
-            if have is None:
-                have, src = rows, "log"
-            if have is not None and want is not None and have < want:
-                return {"state": "conflict", "node": n.id, "reason": f"{have} rescore rows ({src}), census has {want}",
-                        "rows": have, "census_rows": want}
-            return {"state": "done", "node": n.id, "rows": have, "rows_source": src if have is not None else None,
-                    "census_rows": want}
-        if queued:
-            return {"state": "queued", "unit": queued["unit"], "card": queued["card"], "node": n.id}
-        return {"state": "conflict", "node": n.id, "reason": f"earlier attempt {n.status}: {'; '.join(n.issues) or '-'} "
-                                                            "(retry needs the directory moved aside and a reason)"}
+
+    def node(rel):
+        return next((n for n in by_path.get(rel, []) if n.kind == "prefill"), None)
+
+    def made(rel):
+        eng = _engine_of_log(out_root, rel, cfg)
+        return f"made on {eng}" if eng else "made elsewhere?"
+
+    def done(rel, n, how):
+        c = n.metrics["prefill_check"]
+        return {"state": "done", "node": n.id, "path": rel, "rows": c["rows"], "answers": c["answers"],
+                "check": c, "how": how}
+
+    def unchecked(n):
+        return n.status in ("ok", "partial") and "prefill_check" not in n.metrics
+
+    def matches(n):
+        c = n.metrics.get("prefill_check") or {}
+        return ans["state"] == "done" and n.status == "ok" and c.get("verdict") == "match"
+
+    def info(rel, n):
+        c = n.metrics.get("prefill_check") or {}
+        return {"path": rel, "status": n.status, "verdict": c.get("verdict", "unchecked"),
+                "reason": c.get("reason") or "; ".join(n.issues), "made": made(rel),
+                "counts": {k: c.get(k) for k in ("rows", "answers", "matched", "mismatched", "extra", "missing")}}
+
+    new_rel = f"{new_base}/{name}"
+    olds = [(f"{b}/{name}", node(f"{b}/{name}")) for b in old_bases if b != new_base]
+    olds = [(r, n) for r, n in olds if n is not None]
+    old_info = [info(r, n) for r, n in olds]
     if queued:
-        return {"state": "queued", "unit": queued["unit"], "card": queued["card"]}
-    return {"state": "plan"}
+        t_rel = f"{queued.get('base') or new_base}/{name}"
+        tn = node(t_rel)
+        q = {"unit": queued["unit"], "card": queued["card"], "path": t_rel}
+        if tn is None:
+            return {"state": "queued", **q, "old": old_info}
+        if tn.status == "running":
+            return {"state": "running", "node": tn.id, **q}
+        if not _has_parts(out_root, t_rel):
+            return {"state": "queued", **q, "node": tn.id,
+                    "note": f"an earlier attempt ({made(t_rel)}) left no rows; the chain starts fresh"}
+        if unchecked(tn):
+            return {"state": "unchecked", "node": tn.id, **q, "reason": "rows not checked against the answers"}
+        if matches(tn):
+            return done(t_rel, tn, "rows match the answers")
+        # the rescore resumes from the parquet parts in its output directory, keyed by question, arm and action (not
+        # by the answer text), so the chain would keep rows computed from other answers
+        why = info(t_rel, tn)
+        return {"state": "conflict", **q, "node": tn.id,
+                "reason": f"queued in {queued['unit']}, but its output already holds rows ({made(t_rel)}; "
+                          f"{why['verdict']}: {why['reason']}); the rescore would resume from it and keep rows "
+                          "computed from other answers"}
+    nn = node(new_rel)
+    if nn is not None:
+        if nn.status == "running":
+            return {"state": "running", "node": nn.id, "path": new_rel}
+        if unchecked(nn):
+            return {"state": "unchecked", "node": nn.id, "path": new_rel, "reason": "rows not checked against the answers"}
+        if matches(nn):
+            return done(new_rel, nn, "rows match the answers")
+        why = info(new_rel, nn)
+        if ans["state"] != "done":
+            return {"state": "conflict", "node": nn.id, "path": new_rel,
+                    "reason": f"prefill output exists in the output base ({made(new_rel)}) but its answers are not on "
+                              "this machine; the planned prefill would write into it"}
+        return {"state": "conflict", "node": nn.id, "path": new_rel,
+                "reason": f"earlier attempt in the output base: {nn.status}, {why['verdict']}: {why['reason']} "
+                          "(retry needs the directory moved aside and a reason)"}
+    for rel, n in olds:
+        if n.status == "running":
+            return {"state": "running", "node": n.id, "path": rel}
+    if ans["state"] == "done":
+        for rel, n in olds:
+            if unchecked(n):
+                return {"state": "unchecked", "node": n.id, "path": rel, "reason": "rows not checked against the answers"}
+            if matches(n):
+                return done(rel, n, "adopted: rows match the answers")
+    return {"state": "plan", "path": new_rel, "old": old_info}

@@ -189,8 +189,9 @@ def proc_cmdlines() -> list[str]:
 
 class Scanner:
     def __init__(self, out_root: str, cfg: dict, adapter: Adapter | None, cmdlines: list[str] | None,
-                 count_rows: bool, source: str):
+                 count_rows: bool, source: str, check_prefill=False):
         self.root = os.path.abspath(out_root)
+        self.check_prefill = check_prefill      # True = every prefill directory, a set = these rels only
         self.cfg = cfg
         self.ad = adapter or load_adapter(None, cfg.get("test_names"))
         self.vocab = Vocab(cfg.get("models", {}), cfg.get("suites", {}), self.ad.is_test_name)
@@ -424,16 +425,21 @@ class Scanner:
                 inputs = [self.placeholder_answers(suite_rel, model)]
             src = self.g.nodes[inputs[0]]
             part = dict(src.partition)
-            aid = M.arrow_id("prefill", inputs, {"dir": name}, part)
+            metrics = {"rescore_files": len(rows)}
+            if self._want_check(rel) and status in ("ok", "partial"):
+                status = self._check_prefill(rel, src, status, metrics, issues)
+            params = {"dir": name, "base": _parent(rel)}      # the same run prefilled under two bases = two nodes
+            aid = M.arrow_id("prefill", inputs, params, part)
             nid = M.output_id(aid, "prefill")
             self.g.add_node(M.Node(id=nid, kind="prefill", label=name, partition=part, arms=list(src.arms),
                                    machine=self.machine, paths=[rel], size=size, created=iso(first_t), updated=iso(last_t),
-                                   status=status, metrics={"rescore_files": len(rows)}, issues=issues,
+                                   status=status, metrics=metrics, issues=issues,
                                    group=M.h(["prefill", src.group])))
-            self.g.add_arrow(M.Arrow(id=aid, type="prefill", inputs=list(inputs), outputs=[nid], params={"dir": name},
+            self.g.add_arrow(M.Arrow(id=aid, type="prefill", inputs=list(inputs), outputs=[nid], params=params,
                                      script="prefix rescore (answer prefill)", status="ok" if status == "ok" else status))
             self.prefill_by_rel[rel] = nid
-            self.prefill_by_name.setdefault(name, nid)
+            if self._prefer(rel, self.prefill_by_name.get(name)):
+                self.prefill_by_name[name] = nid
         else:
             m, _suite, dataset, split = self.cell_of(name)
             m = m or model
@@ -454,6 +460,40 @@ class Scanner:
             self.ptail_by_root[_parent(rel)].append(nid)
             self.prefill_by_rel[rel] = nid
         self.g.add_event(iso(last_t), "node", nid, name)
+
+    def _want_check(self, rel: str) -> bool:
+        c = self.check_prefill
+        return bool(c) and (c is True or rel in c)
+
+    def _check_prefill(self, rel: str, src: M.Node, status: str, metrics: dict, issues: list) -> str:
+        """rows vs the answers they describe (flowgraph.prefill_check); returns the node status"""
+        from . import prefill_check
+        ans_dir = self.tree.abs(src.paths[0]) if src.status != "foreign" and src.paths else ""
+        r = prefill_check.check(self.tree.abs(rel), ans_dir)
+        metrics["prefill_check"] = {k: r[k] for k in ("verdict", "rows", "answers", "matched", "tie_tolerated",
+                                                      "mismatched", "extra", "missing", "cut", "examples", "reason")}
+        v = r["verdict"]
+        if v == "mismatch":
+            issues.append(r["reason"])
+            return "failed"
+        if v == "partial":
+            issues.append(f"rows match, but {r['reason']}")
+            return "partial"
+        if v in ("no_answers", "unknown"):
+            issues.append(f"rows not checked against answers: {r['reason']}")
+        return status
+
+    def _prefer(self, rel: str, old_nid: str | None) -> bool:
+        """for lookups by directory name: the configured prefill base (scheduler.prefill_root) wins, else the later
+        base (date-stamped base names sort in time)"""
+        if old_nid is None:
+            return True
+        pref = (self.cfg.get("scheduler") or {}).get("prefill_root")
+        old_parent = _parent(self.g.nodes[old_nid].paths[0])
+        new_parent = _parent(rel)
+        if pref and (new_parent == pref) != (old_parent == pref):
+            return new_parent == pref
+        return new_parent > old_parent
 
     def placeholder_answers(self, suite_rel: str, model: str) -> str:
         nid = M.plain_id("answers", "missing", suite_rel)
@@ -934,5 +974,7 @@ class Scanner:
 
 
 def inventory(out_root: str, cfg: dict, adapter: Adapter | None = None, proc_cmdlines: list[str] | None = None,
-              count_rows: bool = False, source: str = "out") -> M.Graph:
-    return Scanner(out_root, cfg, adapter, proc_cmdlines, count_rows, source).run()
+              count_rows: bool = False, source: str = "out", check_prefill=False) -> M.Graph:
+    """check_prefill: compare prefill rows with the answers they describe (flowgraph.prefill_check) for every
+    prefill directory (True) or for the given directory rels (a set); a mismatch marks the node failed"""
+    return Scanner(out_root, cfg, adapter, proc_cmdlines, count_rows, source, check_prefill).run()

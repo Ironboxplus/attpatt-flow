@@ -32,10 +32,13 @@ def dry_run_text(p: dict) -> str:
             st = x.get("state", "-")
             extra = (x.get("reason") if st == "conflict" else None) or x.get("unit") or x.get("reason") \
                 or (x.get("arrow") or "")[:14]
+            if st == "done" and x.get("answers") is not None:            # prefill: rows checked against answers
+                extra = f"rows {x['rows']} = answers {x['answers']}, {x.get('how')} [{x['path'].split('/')[0]}]"
             if x.get("note"):
                 extra += f" ({x['note']})"
-            if st == "done" and x.get("rows") is not None:
-                extra = f"rows {x['rows']}/{x.get('census_rows')} ({x.get('rows_source')})"
+            if x.get("old"):
+                extra += " (old: " + "; ".join(f"{o['path'].split('/')[0]} {o['verdict']} {o['made']}"
+                                               for o in x["old"]) + ")"
             return f"{st}{' ' + extra if extra else ''}"
         L.append(f"  {it['model']:<12} {it['suite']:<12} {it['tag']:<8} | {one(a):<52} | {one(f)}")
     L.append("")
@@ -76,6 +79,22 @@ def dry_run_text(p: dict) -> str:
         L.append("host read errors: " + "; ".join(p["host_errors"]))
     L.append("")
     L.append("Nothing was written, submitted or started.")
+    return "\n".join(L) + "\n"
+
+
+def prefill_check_text(rows: list[dict]) -> str:
+    """one line per prefill directory: verdict and counts (rows of the prefill, answers of the run)"""
+    L = ["PREFILL ROWS vs ANSWERS  (model suite seed | base | verdict | rows answers matched mismatched extra missing "
+         "tie | made | example)"]
+    for r in rows:
+        ex = (r["examples"] or [""])[0]
+        L.append(f"  {r['model']:<12} {r['suite']:<12} {r['tag']:<8} | {r['base']} | {r['verdict']:<10} | "
+                 f"{r['rows']} {r['answers']} {r['matched']} {r['mismatched']} {r['extra']} {r['missing']} "
+                 f"{r['tie_tolerated']} | {r['made'] or '?'} | {ex}")
+    from collections import Counter
+    c = Counter(r["verdict"] for r in rows)
+    L.append(f"directories {len(rows)}: " + ", ".join(f"{k} {v}" for k, v in sorted(c.items())))
+    L.append("Read only: nothing was written, moved or started.")
     return "\n".join(L) + "\n"
 
 

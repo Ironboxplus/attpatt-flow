@@ -38,7 +38,8 @@ scheduler:                      # flowgraph plan / submit (experiment machine on
   locks_dir: /data/exp/locks    # card locks (probed, never created)
   attpatt_root: /data/exp/AttPatt
   generate_root: gen_root       # output directories under out_root
-  prefill_root: prefill_root
+  prefill_root: prefill_root    # new prefills are written only here
+  prefill_roots_adopt: []       # older bases, read only: a prefill there is reused only when its rows match its answers
   dispatch_env: tools/dispatch_env.txt          # paths inside attpatt_root
   model_table: tools/model_table.sh
   generate_launcher: tools/generate.sh

@@ -46,12 +46,26 @@ def _plan(a) -> int:
         host = hosts.HostView.collect(cfg)
     root = request.attpatt_root(cfg)
     ad = attpatt.load(root, cfg.get("test_names"))
-    g = scan_out.inventory(a.root, cfg, adapter=ad, proc_cmdlines=host.procs, count_rows=a.count_rows)
+    g = scan_out.inventory(a.root, cfg, adapter=ad, proc_cmdlines=host.procs, count_rows=a.count_rows,
+                           check_prefill=planner.prefill_rels(req, cfg))
     p = planner.plan_generate(req, g, host, cfg, a.root)
     sys.stdout.write(report.dry_run_text(p))
     if a.json:
         _write_json(a.json, json.loads(report.dry_run_json(p)))
     return 0 if not req.problems else 3
+
+
+def _prefill_check(a) -> int:
+    """prefill-check REQUEST: the rows-vs-answers validator on every existing prefill directory of the request's
+    runs, in every prefill base (read only), one line per directory"""
+    from .sched import planner, report, request
+    cfg = config.load(a.config)
+    req = request.load(a.request, cfg, now=a.now)
+    rows = planner.check_request(req, cfg, a.root)
+    sys.stdout.write(report.prefill_check_text(rows))
+    if a.json:
+        _write_json(a.json, {"request": req.path, "dirs": rows})
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -103,10 +117,18 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--host-json", help="host view from a file instead of the live machine (tests)")
     p.add_argument("--now", help="'YYYY-MM-DD HH:MM' UTC instead of the clock (tests)")
     p.add_argument("--count-rows", action="store_true", help="read census row counts (parquet footers)")
+    p = sub.add_parser("prefill-check")
+    p.add_argument("request")
+    p.add_argument("--config")
+    p.add_argument("--root", required=True, help="output root of the experiment machine (read-only)")
+    p.add_argument("--json", help="also write the list as JSON here (outside the output root)")
+    p.add_argument("--now", help="'YYYY-MM-DD HH:MM' UTC instead of the clock (tests)")
     a = ap.parse_args(argv)
 
     if a.cmd == "plan":
         return _plan(a)
+    if a.cmd == "prefill-check":
+        return _prefill_check(a)
 
     if a.cmd == "inventory":
         cfg = config.load(a.config)

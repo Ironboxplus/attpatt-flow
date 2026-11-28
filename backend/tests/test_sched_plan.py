@@ -13,6 +13,9 @@ from conftest import T0, _j, _w, run_dir
 from flowgraph import scan_out
 from flowgraph.sched import hosts, planner, report, request, settings
 
+pytest.importorskip("pyarrow")
+from test_prefill_check import ANS, OTHER, details, rescore, row  # noqa: E402
+
 GC = "gcheck"            # generation root (stands for the project's greedy-check root)
 PR = "prefix_root"       # prefill root
 
@@ -78,12 +81,14 @@ def _cfg(cfg, repo: pathlib.Path) -> dict:
     return cfg
 
 
-def _prefill(out: pathlib.Path, run_rel: str, model: str, rows: int | None, done: bool = True, files: bool = True):
-    d = out / PR / run_rel.replace("/", "__")
+def _prefill(out: pathlib.Path, run_rel: str, model: str, rows: int | None, done: bool = True, files: bool = True,
+             base: str = PR):
+    d = out / base / run_rel.replace("/", "__")
     tail = (f"[1/1] 100 tok/s; {rows} rows written\n" if rows is not None else "") + ("done\n" if done else "")
     import time as _t
     stamp = _t.strftime("%m-%d %H:%M:%S", _t.gmtime(T0 + 480))       # engine log line 120 s before the last write
-    _w(d / f"log_{model}_0.txt", f"INFO {stamp} [core.py:1] engine start\n" + tail, mtime=T0 + 600)
+    _w(d / f"log_{model}_0.txt", f"INFO {stamp} [core.py:1] engine start, cache /venvs/box-a/cache\n" + tail,
+       mtime=T0 + 600)
     if files:
         _w(d / model / "rescore_0_0000.parquet", data=b"PAR1fakePAR1", mtime=T0 + 600)
     return d
@@ -94,9 +99,11 @@ def world(tmp_path, cfg):
     out = tmp_path / "out"
     repo = _repo(tmp_path / "attpatt")
     arms = "b0=BaselineStrategy:EOS;b1=BaselineStrategy:EOS"
-    # 11: answers + prefill done
-    run_dir(out, GC, "modela_1b", "testb11", "dsa_test", 11, arms, mtime=T0 + 100)
-    _prefill(out, f"{GC}/modela_1b_testb11/dsa_test", "modela_1b", rows=None)
+    # 11: answers (LightEval details) + prefill whose rows were computed from these answers
+    m11 = run_dir(out, GC, "modela_1b", "testb11", "dsa_test", 11, arms, mtime=T0 + 100)
+    details(m11, ANS, shard="modela_1b__shard0of1__s11")
+    d11 = _prefill(out, f"{GC}/modela_1b_testb11/dsa_test", "modela_1b", rows=4)     # scored in a single run: 4 rows written
+    rescore(d11, [row(d, arm, t) for (d, arm), t in ANS.items()], sub="modela_1b")
     # 12: generation running (a launcher process names the run directory), no prefill
     run_dir(out, GC, "modela_1b", "testb12", "dsa_test", None, arms, census=False, mtime=T0 + 200)
     # 13, 14: nothing on disk; 13 is queued in a hand chain (generation and prefill)
@@ -128,7 +135,8 @@ def _req(tmp_path, text=REQ) -> str:
 
 def _plan(world, text=REQ):
     req = request.load(_req(world["tmp"], text), world["cfg"], now="2026-01-02 00:00")
-    g = scan_out.inventory(str(world["out"]), world["cfg"], adapter=None, proc_cmdlines=world["procs"])
+    g = scan_out.inventory(str(world["out"]), world["cfg"], adapter=None, proc_cmdlines=world["procs"],
+                           check_prefill=planner.prefill_rels(req, world["cfg"]))
     return planner.plan_generate(req, g, world["host"], world["cfg"], str(world["out"]))
 
 
@@ -233,7 +241,7 @@ def test_plan_states_per_seed(world):
     assert a(14)["answers"]["state"] == "plan" and a(14)["prefill"]["state"] == "plan"
     assert a(15)["answers"]["state"] == "plan"
     assert a(15)["prefill"]["state"] == "conflict" and "not on this machine" in a(15)["prefill"]["reason"]
-    assert a(16)["answers"]["state"] == "conflict" and "engine" in a(16)["answers"]["reason"]
+    assert a(16)["answers"]["state"] == "foreign" and "engine" in a(16)["answers"]["reason"]
     assert a(16)["prefill"]["state"] == "blocked"
 
 
@@ -305,7 +313,7 @@ def test_report_lists_every_item_and_card(world):
     assert "model_table.sh:3" in text
     js = json.loads(report.dry_run_json(p))
     assert js["summary"]["generate"] == 2 and js["summary"]["prefill"] == 2
-    assert js["summary"]["conflicts"] == 2
+    assert js["summary"]["conflicts"] == 1                     # the orphan prefill of 15 (16 is foreign, not a conflict)
 
 
 # ---------------------------------------------------------------------------------------------------- command line
@@ -337,26 +345,15 @@ def test_cli_plan_without_dry_run_is_refused(world, capsys):
     assert "dry-run" in capsys.readouterr().err
 
 
-def test_prefill_rows_counted_from_parquet_not_from_the_log(world):
-    """a resumed prefill logs '0 rows written' although every row is there: the parquet footers decide"""
-    pa = pytest.importorskip("pyarrow")
-    pq = pytest.importorskip("pyarrow.parquet")
-    out = world["out"]
-    run = f"{GC}/modela_1b_testb11/dsa_test"
-    census = out / run / "modela_1b" / "census.parquet"
-    pq.write_table(pa.table({"q": [1, 2, 3, 4], "arm": ["b0", "b1", "b0", "b1"]}), str(census))
-    d = _prefill(out, run, "modela_1b", rows=0)
-    pq.write_table(pa.table({"q": [1, 2, 3, 4]}), str(d / "modela_1b" / "rescore_0_0000.parquet"))
-    req = request.load(_req(world["tmp"]), world["cfg"], now="2026-01-02 00:00")
-    g = scan_out.inventory(str(out), world["cfg"], adapter=None, proc_cmdlines=world["procs"], count_rows=True)
-    p = planner.plan_generate(req, g, world["host"], world["cfg"], str(out))
+def test_resumed_prefill_counts_rows_from_parquet_and_is_not_an_estimate(world):
+    """a resumed prefill logs '0 rows written' although every row is there: the rows come from the parquet parts
+    (done when they match), and its wall time (engine start only) is no estimate"""
+    _prefill(world["out"], f"{GC}/modela_1b_testb11/dsa_test", "modela_1b", rows=0, files=False)
+    p = _plan(world)
     it = _items(p)[("modela_1b", "dsa_test", 11)]
-    assert it["prefill"]["state"] == "done", it["prefill"]
-    assert it["prefill"]["rows"] == 4 and it["prefill"]["census_rows"] == 4
-    # fewer parquet rows than census rows: conflict
-    pq.write_table(pa.table({"q": [1, 2, 3]}), str(d / "modela_1b" / "rescore_0_0000.parquet"))
-    p = planner.plan_generate(req, g, world["host"], world["cfg"], str(out))
-    assert _items(p)[("modela_1b", "dsa_test", 11)]["prefill"]["state"] == "conflict"
+    assert it["prefill"]["state"] == "done" and it["prefill"]["rows"] == 4
+    pf = next(a for a in p["arrows"] if a["type"] == "prefill" and a["seed"] == 14)
+    assert pf["estimate"]["seconds"] is None
 
 
 def test_prefill_estimate_uses_measured_prefill_of_same_model_and_suite(world):
@@ -421,3 +418,156 @@ def test_hand_chain_prefill_into_an_output_without_rows_stays_queued(world):
     it = _items(_plan(world))[("modela_1b", "dsa_test", 15)]
     assert it["prefill"]["state"] == "queued" and it["prefill"]["unit"] == "attpatt-testb-card6x"
     assert "no rows" in it["prefill"]["note"]
+
+
+# ---------------------------------------------------------------------------------------------------- rows vs answers
+NEW = "prefix_new"       # the new prefill base (the old one, PR, is only adopted from, never written)
+
+
+def _other_rows_11(world):
+    d = world["out"] / PR / f"{GC}__modela_1b_testb11__dsa_test"
+    rescore(d, [row(x, arm, t) for (x, arm), t in OTHER.items()], sub="modela_1b")
+    return d
+
+
+def _new_base(world):
+    world["cfg"]["scheduler"]["prefill_root"] = NEW
+    world["cfg"]["scheduler"]["prefill_roots_adopt"] = [PR]
+
+
+def test_inventory_check_marks_rows_from_other_answers_failed(world):
+    _other_rows_11(world)
+    g = scan_out.inventory(str(world["out"]), world["cfg"], adapter=None, proc_cmdlines=world["procs"],
+                           check_prefill=True)
+    n = next(n for n in g.nodes.values() if n.kind == "prefill" and "testb11" in n.label)
+    assert n.status == "failed"
+    assert any("rows from other answers" in i for i in n.issues)
+    assert n.metrics["prefill_check"]["verdict"] == "mismatch" and n.metrics["prefill_check"]["mismatched"] == 2
+    # without the check the node keeps its file-based status
+    g0 = scan_out.inventory(str(world["out"]), world["cfg"], adapter=None, proc_cmdlines=world["procs"])
+    assert next(n for n in g0.nodes.values() if n.kind == "prefill" and "testb11" in n.label).status == "ok"
+
+
+def test_prefill_done_only_when_its_rows_match_the_answers(world):
+    it = _items(_plan(world))[("modela_1b", "dsa_test", 11)]
+    assert it["prefill"]["state"] == "done" and it["prefill"]["check"]["verdict"] == "match"
+    assert it["prefill"]["rows"] == 4 and it["prefill"]["answers"] == 4
+    _other_rows_11(world)
+    it = _items(_plan(world))[("modela_1b", "dsa_test", 11)]
+    assert it["prefill"]["state"] != "done"
+
+
+def test_non_matching_prefill_is_planned_into_the_new_base(world, snapshot):
+    _new_base(world)
+    _other_rows_11(world)
+    before = snapshot(world["out"])
+    p = _plan(world)
+    it = _items(p)
+    assert it[("modela_1b", "dsa_test", 11)]["prefill"]["state"] == "plan"
+    assert "rows from other answers" in it[("modela_1b", "dsa_test", 11)]["prefill"]["old"][0]["reason"]
+    pres = {a["seed"]: a for a in p["arrows"] if a["type"] == "prefill"}
+    assert pres[11]["output"] == f"{NEW}/{GC}__modela_1b_testb11__dsa_test"
+    assert all(a["output"].startswith(NEW + "/") for a in pres.values())
+    # the orphan prefill of 15 (answers not here) is never written: its new prefill goes to the new base after the
+    # planned generation
+    assert it[("modela_1b", "dsa_test", 15)]["prefill"]["state"] == "plan"
+    assert pres[15]["after"] and pres[15]["output"].startswith(NEW + "/")
+    assert snapshot(world["out"]) == before
+
+
+def test_matching_old_prefill_is_adopted_and_the_new_base_is_preferred(world):
+    _new_base(world)
+    it = _items(_plan(world))[("modela_1b", "dsa_test", 11)]
+    assert it["prefill"]["state"] == "done" and it["prefill"]["path"].startswith(PR + "/")
+    # a matching prefill in the new base wins over the old one
+    _other_rows_11(world)
+    new_dir = _prefill(world["out"], f"{GC}/modela_1b_testb11/dsa_test", "modela_1b", rows=None, base=NEW)
+    rescore(new_dir, [row(d, arm, t) for (d, arm), t in ANS.items()], sub="modela_1b")
+    p = _plan(world)
+    it = _items(p)[("modela_1b", "dsa_test", 11)]
+    assert it["prefill"]["state"] == "done" and it["prefill"]["path"].startswith(NEW + "/")
+    g = scan_out.inventory(str(world["out"]), world["cfg"], adapter=None, proc_cmdlines=world["procs"])
+    ids = [n.id for n in g.nodes.values() if n.kind == "prefill" and "testb11" in n.label]
+    assert len(ids) == 2 and len(set(ids)) == 2                  # same run, two bases: two nodes
+
+
+def test_answers_from_another_engine_are_kept_as_foreign_and_not_reused(world):
+    p = _plan(world)
+    it = _items(p)[("modela_1b", "dsa_test", 16)]
+    assert it["answers"]["state"] == "foreign" and "box-b" in it["answers"]["reason"]
+    assert it["prefill"]["state"] == "blocked" and "foreign" in it["prefill"]["reason"]
+    assert not [a for a in p["arrows"] if a["seed"] == 16]
+    assert p["summary"]["states"]["answers"].get("foreign") == 1
+
+
+def test_prefill_check_command_lists_every_directory(world, capsys, snapshot):
+    from flowgraph import cli
+    _new_base(world)
+    _other_rows_11(world)
+    path = _req(world["tmp"])
+    cfgp = world["tmp"] / "cfg.json"
+    cfgp.write_text(json.dumps(world["cfg"]), encoding="utf-8")
+    js = world["tmp"] / "check.json"
+    before = snapshot(world["out"])
+    rc = cli.main(["prefill-check", path, "--config", str(cfgp), "--root", str(world["out"]), "--json", str(js),
+                   "--now", "2026-01-02 00:00"])
+    out = capsys.readouterr().out
+    assert rc == 0 and snapshot(world["out"]) == before
+    rows = json.loads(js.read_text(encoding="utf-8"))["dirs"]
+    by = {(r["seed"], r["base"]): r for r in rows}
+    assert by[(11, PR)]["verdict"] == "mismatch" and by[(11, PR)]["mismatched"] == 2
+    assert by[(15, PR)]["verdict"] == "no_answers"
+    assert (12, PR) not in by                                    # no directory: not listed as checked
+    assert "mismatch" in out and "no_answers" in out
+
+
+def _census(model_dir: pathlib.Path, n_in: int, n_out: int, n: int = 4):
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+    pq.write_table(pa.table({"key": [f"k{i}" for i in range(n)], "arm": ["b0", "b1"] * (n // 2),
+                             "n_in": [n_in] * n, "n_out": [n_out] * n}), str(model_dir / "census.parquet"))
+
+
+def test_prefill_estimate_from_the_measured_speed_of_the_same_model_on_another_suite(world):
+    """no single-pass prefill of this model and suite on this engine: tokens to score (census n_in + answer tokens up
+    to the cut) / the measured speed of the model's latest single-pass prefill on another suite, plus that run's
+    start-up time"""
+    out = world["out"]
+    log11 = out / PR / f"{GC}__modela_1b_testb11__dsa_test" / "log_modela_1b_0.txt"
+    log11.write_text("INFO load from /elsewhere/venv/cache\n" + log11.read_text(encoding="utf-8"), encoding="utf-8")
+    _census(out / GC / "modela_1b_testb11" / "dsa_test" / "modela_1b", n_in=20, n_out=50)
+    m9 = run_dir(out, GC, "modela_1b", "testb9", "dsb_test", 9, "b0=x;b1=x", mtime=T0 + 50)
+    details(m9, ANS, shard="modela_1b__shard0of1__s9")
+    _census(m9, n_in=10, n_out=300)
+    d9 = _prefill(out, f"{GC}/modela_1b_testb9/dsb_test", "modela_1b", rows=None)
+    stamp = __import__("time").strftime("%m-%d %H:%M:%S", __import__("time").gmtime(T0 + 480))
+    _w(d9 / "log_modela_1b_0.txt", f"INFO {stamp} [core.py:1] engine start, cache /venvs/box-a/cache\n"
+                                     "[4/4] 100 tok/s; 4 rows written\ndone\n",
+       mtime=T0 + 600)
+    rescore(d9, [row(x, arm, t) for (x, arm), t in ANS.items()], sub="modela_1b")
+    world["cfg"]["scheduler"]["prefix_tokens"] = 128
+    p = _plan(world)
+    pf = next(a for a in p["arrows"] if a["type"] == "prefill" and a["seed"] == 14)
+    # source: 4 x (10 + 128) = 552 tokens at 100 tok/s = 5.52 s of 120 s wall -> 114.48 s start-up;
+    # target (census of seed 11, same model and suite): 4 x (20 + 50) = 280 tokens -> 2.8 s + 114.48 s
+    assert pf["estimate"]["seconds"] == 117, pf["estimate"]
+    assert "tok/s" in pf["estimate"]["source"] and "modela_1b_testb9" in pf["estimate"]["source"]
+
+
+def test_prefill_estimate_needs_a_log_that_names_this_engine(world):
+    """a prefill log without any known venv / cache prefix may come from another machine with the same layout"""
+    d = world["out"] / PR / f"{GC}__modela_1b_testb11__dsa_test"
+    log = d / "log_modela_1b_0.txt"
+    log.write_text(log.read_text(encoding="utf-8").replace("/venvs/box-a/", "/somewhere/"), encoding="utf-8")
+    p = _plan(world)
+    pf = next(a for a in p["arrows"] if a["type"] == "prefill" and a["seed"] == 14)
+    assert pf["estimate"]["seconds"] is None
+
+
+def test_prefill_estimate_skips_other_engines_and_resumed_runs(world):
+    d = world["out"] / PR / f"{GC}__modela_1b_testb11__dsa_test"
+    log = d / "log_modela_1b_0.txt"
+    log.write_text("INFO load from /elsewhere/venv/cache\n" + log.read_text(encoding="utf-8"), encoding="utf-8")
+    p = _plan(world)
+    pf = next(a for a in p["arrows"] if a["type"] == "prefill" and a["seed"] == 14)
+    assert pf["estimate"]["seconds"] is None                     # the only measured prefill was made on box-b
