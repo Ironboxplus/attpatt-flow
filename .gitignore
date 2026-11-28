@@ -1,0 +1,11 @@
+node_modules/
+.next/
+web/public/data/
+*.sqlite
+*.sqlite-journal
+__pycache__/
+.venv/
+docs/screenshots/real/
+PLAN.md
+config.local.yaml
+.env*
