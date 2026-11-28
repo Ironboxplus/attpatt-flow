@@ -227,12 +227,15 @@ def test_output_made_outside_the_scheduler_is_waited_for_then_adopted(world):
                                 "cmd": f"bash tools/prefill_chain.sh - 4 {op}/{NEW} modela_1b=/models/modela@40960 "
                                        f"{op}/{GC}/modela_1b_testb11/dsa_test"})
     out = world["out"] / a11["output"]
+    r = _once(world)                                            # queued in the chain, not written yet
+    assert r["dispatched"] == [] and "attpatt-testb-pf4x" in r["waiting"][a11["id"]]
+    from test_prefill_check import ANS, rescore, row
+    rescore(out, [row(d, arm, t) for (d, arm), t in list(ANS.items())[:2]], sub="modela_1b")     # half-written
+    r = _once(world, now=NOW + 10)
+    assert r["dispatched"] == [] and "being written" in r["waiting"][a11["id"]]
     subprocess.run([sys.executable, FAKE, str(world["out"] / GC / "modela_1b_testb11" / "dsa_test"), str(out),
                     "modela_1b", "ok"], check=True, capture_output=True)
-    r = _once(world)
-    assert r["dispatched"] == [] and "attpatt-testb-pf4x" in r["waiting"][a11["id"]]
-    world["host"].units[-1]["active"] = "inactive"
-    _once(world, now=NOW + 30)
+    _once(world, now=NOW + 30)                                  # finished and matching: adopted, chain still active
     b = _store(world).arrow(a11["id"])
     assert b["state"] == "done" and "adopted" in b["reason"] and b["attempts"] == 0
     assert b["check"]["verdict"] == "match"

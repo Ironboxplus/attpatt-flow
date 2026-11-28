@@ -323,12 +323,14 @@ def _outside(cfg: dict, out_root: str, host: hosts.HostView, st: Store, now: flo
             continue
         out_dir = os.path.join(out_root, a["output"])
         w = writers.get(a["output"]) or next((f"process {p[:80]}" for p in host.procs if out_dir in p), None)
-        if w:
-            waits[a["id"]] = f"being written outside the scheduler by {w}: never a target"
-            continue
         if not os.path.exists(out_dir):
+            if w:
+                waits[a["id"]] = f"queued outside the scheduler in {w}: never a target"
             continue
         r = prefill_check.check(out_dir, os.path.join(out_root, a["input"], a["model"]))
+        if w and r["verdict"] != "match":
+            waits[a["id"]] = f"being written outside the scheduler by {w}: never a target"
+            continue
         if r["verdict"] == "match":
             c = {k: r[k] for k in ("verdict", "rows", "answers", "matched", "mismatched", "extra", "missing", "examples")}
             st.finish(a["id"], "done", now, reason="adopted: made outside the scheduler, rows match the answers", check=c)
