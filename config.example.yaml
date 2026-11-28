@@ -29,3 +29,25 @@ cells:                          # the cell matrix of the overview (models x data
   models: [model_a, model_b]
   datasets: [dsa]
 test_names: [dsa_test]          # substrings of test-side names when the AttPatt adapter is not available
+scheduler:                      # flowgraph plan / submit (experiment machine only)
+  machine: box-a                # must equal this_machine
+  pool: [2, 4]                  # cards the scheduler may use
+  max_cards: 2                  # at most 4
+  forbidden_cards: [0, 1]       # other users' cards: refused if they appear in the pool
+  free_mib: 500                 # a card is idle below this much memory in use
+  locks_dir: /data/exp/locks    # card locks (probed, never created)
+  attpatt_root: /data/exp/AttPatt
+  generate_root: gen_root       # output directories under out_root
+  prefill_root: prefill_root
+  dispatch_env: tools/dispatch_env.txt          # paths inside attpatt_root
+  model_table: tools/model_table.sh
+  generate_launcher: tools/generate.sh
+  prefill_launcher: tools/prefill_chain.sh
+  protected_units: []           # units never stopped; their cards count as busy
+  protected_prefixes: [exp-chain-, exp-sample-]
+  # scripts that hold cards by their command line (<chain> <wait-for> <card> ..., <one-card script> <card> ...);
+  # leave chain_scripts out to use the project's own lists (expc.machines.CHAIN_SCRIPTS / CARD_FIRST)
+  chain_scripts: [gen_chain.sh, prefill_chain.sh]
+  card_first_scripts: [one_card.sh]
+  generate_chain_script: gen_chain.sh      # hand chain of generate jobs model:suite:arms:tag:seed[:first_n]
+  prefill_chain_script: prefill_chain.sh   # hand chain of prefill runs

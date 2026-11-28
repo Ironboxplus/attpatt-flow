@@ -6,7 +6,8 @@
   serve --data DIR [--host H] [--port P]
   status --out-root DIR --out STATUS.json
   snapshot ROOT --out LISTING.txt ;  snapdiff A.txt B.txt ;  invdiff INV_A.json INV_B.json
-  sync [--status] [--skip-remote] [--config C]      (local machine; needs config.local.yaml)"""
+  sync [--status] [--skip-remote] [--config C]      (local machine; needs config.local.yaml)
+  plan REQUEST.md --dry-run --root OUT [--config C] [--json PLAN.json] [--count-rows]   (scheduler, read-only)"""
 from __future__ import annotations
 
 import argparse
@@ -23,6 +24,34 @@ def _write_json(path: str, obj) -> None:
     with open(path + ".tmp", "w", encoding="utf-8") as f:
         json.dump(obj, f, ensure_ascii=False, sort_keys=True, indent=0, default=str)
     os.replace(path + ".tmp", path)
+
+
+def _plan(a) -> int:
+    """plan REQUEST --dry-run: inventory (read-only) + host view (read-only) -> plan, printed.  Nothing else exists
+    in this step: without --dry-run the command refuses."""
+    from .sched import hosts, planner, report, request
+    if not a.dry_run:
+        print("plan: only --dry-run is implemented in this step (submit comes after the dry-run is checked)",
+              file=sys.stderr)
+        return 2
+    cfg = config.load(a.config)
+    req = request.load(a.request, cfg, now=a.now)
+    if a.host_json:
+        with open(a.host_json, encoding="utf-8") as f:
+            h = json.load(f)
+        host = hosts.HostView(units=h["units"], procs=h["procs"], gpu_mem={int(k): v for k, v in h["gpu_mem"].items()},
+                              locked=set(h.get("locked") or []), claims=set(h.get("claims") or []),
+                              box_cap=h.get("box_cap"), box_held=h.get("box_held", 0))
+    else:
+        host = hosts.HostView.collect(cfg)
+    root = request.attpatt_root(cfg)
+    ad = attpatt.load(root, cfg.get("test_names"))
+    g = scan_out.inventory(a.root, cfg, adapter=ad, proc_cmdlines=host.procs, count_rows=a.count_rows)
+    p = planner.plan_generate(req, g, host, cfg, a.root)
+    sys.stdout.write(report.dry_run_text(p))
+    if a.json:
+        _write_json(a.json, json.loads(report.dry_run_json(p)))
+    return 0 if not req.problems else 3
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -65,7 +94,19 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--skip-remote", action="store_true")
     p.add_argument("--config")
     p.add_argument("--data")
+    p = sub.add_parser("plan")
+    p.add_argument("request")
+    p.add_argument("--dry-run", action="store_true")
+    p.add_argument("--config")
+    p.add_argument("--root", required=True, help="output root of the experiment machine (read-only)")
+    p.add_argument("--json", help="also write the plan as JSON here (outside the output root)")
+    p.add_argument("--host-json", help="host view from a file instead of the live machine (tests)")
+    p.add_argument("--now", help="'YYYY-MM-DD HH:MM' UTC instead of the clock (tests)")
+    p.add_argument("--count-rows", action="store_true", help="read census row counts (parquet footers)")
     a = ap.parse_args(argv)
+
+    if a.cmd == "plan":
+        return _plan(a)
 
     if a.cmd == "inventory":
         cfg = config.load(a.config)

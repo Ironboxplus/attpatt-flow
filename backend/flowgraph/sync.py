@@ -57,7 +57,7 @@ def package_tar(path: str) -> int:
 
 def remote_cfg(cfg: dict) -> dict:
     keep = ("models", "suites", "cells", "machines", "copied_from", "this_machine", "test_names", "display_names",
-            "log_utc_offset_hours")
+            "log_utc_offset_hours", "scheduler")
     return {k: cfg[k] for k in keep if k in cfg}
 
 
