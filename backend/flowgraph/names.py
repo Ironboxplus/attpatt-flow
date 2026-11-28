@@ -59,12 +59,13 @@ class Vocab:
                 return None, d, split
         return None, None, None
 
-    def suite_info(self, suite: str) -> tuple[str, str]:
+    def suite_info(self, suite: str) -> tuple[str | None, str]:
         if suite in self.suites:
             v = self.suites[suite]
             return v["dataset"], v["split"]
         split = "test" if self.is_test and self.is_test(suite) else "train"
-        return suite.split("_")[0], split
+        _s, dataset, _split = self.suite_in(suite)
+        return dataset, split
 
 
 def seed_in(text: str) -> int | None:

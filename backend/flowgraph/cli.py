@@ -5,7 +5,7 @@
   export OUT_DIR --catalog CAT.sqlite [--config C] [--max-bytes N]
   serve --data DIR [--host H] [--port P]
   status --out-root DIR --out STATUS.json
-  snapshot ROOT --out LISTING.txt ;  snapdiff A.txt B.txt
+  snapshot ROOT --out LISTING.txt ;  snapdiff A.txt B.txt ;  invdiff INV_A.json INV_B.json
   sync [--status] [--skip-remote] [--config C]      (local machine; needs config.local.yaml)"""
 from __future__ import annotations
 
@@ -55,6 +55,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("root")
     p.add_argument("--out", required=True)
     p = sub.add_parser("snapdiff")
+    p.add_argument("a")
+    p.add_argument("b")
+    p = sub.add_parser("invdiff")
     p.add_argument("a")
     p.add_argument("b")
     p = sub.add_parser("sync")
@@ -114,6 +117,10 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if a.cmd == "snapdiff":
         print(json.dumps(snapshot.diff(a.a, a.b), ensure_ascii=False, indent=1))
+        return 0
+    if a.cmd == "invdiff":
+        with open(a.a, encoding="utf-8") as fa, open(a.b, encoding="utf-8") as fb:
+            print(json.dumps(snapshot.inventory_diff(json.load(fa), json.load(fb)), ensure_ascii=False, indent=1))
         return 0
     if a.cmd == "sync":
         path = a.config or config.find()

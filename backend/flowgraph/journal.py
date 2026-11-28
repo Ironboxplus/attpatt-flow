@@ -101,8 +101,12 @@ def _strip_suffix(t: str) -> str:
     return t
 
 
-def tokens(text: str) -> set[str]:
+def tokens_with_parents(text: str) -> tuple[set[str], dict[str, set[str]]]:
+    """tokens, and for the last component of a path the directory names it was written under (a bare file name
+    from "dir/file.json" may only match a node in dir, or in a copy of dir whose name starts with dir)"""
     out: set[str] = set()
+    parents: dict[str, set[str]] = collections.defaultdict(set)
+    bare_free: set[str] = set()
     for chunk in re.findall(PUNCT_SPLIT, text):
         for raw in _expand(chunk.strip(",")):
             for t in (x for w in raw.split(",") for x in TOKEN.findall(w)):
@@ -116,8 +120,26 @@ def tokens(text: str) -> set[str]:
                     out.add(_strip_suffix(p))
                 if len(parts) > 1:
                     out.add("/".join(parts[-2:]))
+                    for x in (parts[-1], _strip_suffix(parts[-1])):
+                        parents[x].add(parts[-2])
+                else:
+                    bare_free.update((t, _strip_suffix(t)))
                 out.add(_strip_suffix(t))
-    return {t for t in out if len(t) >= MIN_LEN}
+    for t in bare_free:                               # also written without a directory somewhere: no constraint
+        parents.pop(t, None)
+    return {t for t in out if len(t) >= MIN_LEN}, dict(parents)
+
+
+def tokens(text: str) -> set[str]:
+    return tokens_with_parents(text)[0]
+
+
+def _in_dirs(n: M.Node, dirs: set[str]) -> bool:
+    for p in n.paths + [n.label]:
+        comps = p.split(":", 1)[-1].split("#", 1)[0].split("/")
+        if any(c == d or c.startswith(d + "_") for c in comps for d in dirs):
+            return True
+    return False
 
 
 def _aliases(n: M.Node) -> set[str]:
@@ -155,7 +177,8 @@ def specific(a: str) -> bool:
     """an alias specific enough to name one dataset: a path, or a compound name with a digit"""
     if "/" in a:
         return len(a) >= MIN_LEN
-    return (len(a) >= 8 and "_" in a and any(c.isdigit() for c in a)) or (len(a) >= 14 and "_" in a)
+    # without a digit a name needs two underscores (main_table_pilot yes, generation_config no)
+    return (len(a) >= 8 and "_" in a and any(c.isdigit() for c in a)) or (len(a) >= 12 and a.count("_") >= 2)
 
 
 def build_index(g: M.Graph, vocab_words: set[str]) -> tuple[dict[str, set[str]], dict[str, int]]:
@@ -220,10 +243,12 @@ def attach(g: M.Graph, paths: list[str], cfg_like: dict | None = None) -> dict:
     notes = verdicts = 0
     for e in entries:
         text = "\n".join(t for _, t in e.lines)
-        toks = tokens(e.title + "\n" + text)
+        toks, parents = tokens_with_parents(e.title + "\n" + text)
         hit: dict[str, set[str]] = collections.defaultdict(set)
         for t in toks:
             for nid in idx.get(t, ()):
+                if t in parents and not _in_dirs(g.nodes[nid], parents[t]):
+                    continue                          # same file name in another directory
                 hit[nid].add(t)
         dirs = sorted(t for t in toks if t in generic)
         for t in dirs:

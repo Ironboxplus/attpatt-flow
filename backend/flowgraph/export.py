@@ -128,6 +128,9 @@ def write(g: M.Graph, cfg: dict, out_dir: str, sources: dict | None = None, max_
         raise ValueError("export does not validate: " + "; ".join(errs[:5]))
     text = _dump(d)
     shards = []
+    for old in os.listdir(out_dir):                   # shards of an earlier export must not outlive it
+        if old.startswith("cell_") and old.endswith(".json"):
+            os.remove(os.path.join(out_dir, old))
     if len(text.encode()) > max_bytes:
         cell_of = {}
         for n in d["nodes"]:

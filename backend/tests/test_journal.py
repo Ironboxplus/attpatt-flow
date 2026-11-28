@@ -52,6 +52,17 @@ def test_cell_notes_from_display_names(out_tree, cfg, tmp_path):
     assert cn["modela_1b|dsa"][0]["source"] == "j.md:1"
 
 
+def test_file_name_under_another_directory_does_not_match(out_tree, cfg, tmp_path):
+    p = tmp_path / "j.md"
+    p.write_text("## 2026-01-08 other dir\n- see elsewhere_20260101/v4_modela_1b_dsa_test_test11.read.json\n"
+                 "## 2026-01-09 copy dir\n- see rt_20260101/v4_modela_1b_dsa_test_test11.read.json\n",
+                 encoding="utf-8")
+    g = scan_out.inventory(str(out_tree), cfg, adapter=None, proc_cmdlines=[])
+    journal.attach(g, [str(p)])
+    read = next(n for n in g.nodes.values() if n.label == "v4_modela_1b_dsa_test_test11")
+    assert [nt["title"] for nt in read.notes] == ["copy dir"]
+
+
 def test_generic_names_do_not_match(out_tree, cfg, tmp_path):
     p = tmp_path / "j.md"
     p.write_text("## 2026-01-05 generic\n- modela_1b dsa_train b0 done\n", encoding="utf-8")
@@ -78,3 +89,4 @@ def test_build_merges_and_dedups_foreign_reads(out_tree, local_repo, cfg, journa
     assert any(n.label == "v4_modelb_2b_dsb_test_test12" and n.status == "foreign" for n in g.nodes.values())
     assert g.problems() == []
     assert stats["journal"]["entries"] == 4
+    assert "dir_notes" in g.meta and "cell_notes" in g.meta     # build must not drop what attach recorded

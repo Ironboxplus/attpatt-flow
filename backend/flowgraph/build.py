@@ -57,6 +57,6 @@ def build(inventories: list[dict], cfg: dict, journal_paths: list[str]) -> tuple
         meta[part.meta.get("source", f"inventory{len(meta)}")] = part.meta
     fold = fold_foreign_reads(g)
     jstats = journal.attach(g, journal_paths, cfg)
-    g.meta = {"inventories": meta, "fold": fold, "journal": jstats}
+    g.meta.update({"inventories": meta, "fold": fold, "journal": jstats})
     g.sort_events()
     return g, {"fold": fold, "journal": jstats, "problems": g.problems()}

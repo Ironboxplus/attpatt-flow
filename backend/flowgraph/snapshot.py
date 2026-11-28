@@ -30,6 +30,16 @@ def write(root: str, path: str) -> int:
     return len(lines)
 
 
+def inventory_diff(a: dict, b: dict) -> dict:
+    """node-level difference of two inventories (labels of added / removed / changed nodes, arrow counts)"""
+    na = {n["id"]: n for n in a["nodes"]}
+    nb = {n["id"]: n for n in b["nodes"]}
+    changed = [nb[k]["label"] for k in sorted(set(na) & set(nb)) if na[k] != nb[k]]
+    return {"nodes": [len(na), len(nb)], "arrows": [len(a["arrows"]), len(b["arrows"])],
+            "added": sorted(nb[k]["label"] for k in set(nb) - set(na)),
+            "removed": sorted(na[k]["label"] for k in set(na) - set(nb)), "changed": sorted(changed)}
+
+
 def diff(a_path: str, b_path: str) -> dict:
     def read(p):
         d = {}
