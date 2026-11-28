@@ -30,7 +30,10 @@ def dry_run_text(p: dict) -> str:
         a, f = it["answers"], it.get("prefill", {})
         def one(x: dict) -> str:
             st = x.get("state", "-")
-            extra = x.get("unit") or x.get("reason") or (x.get("arrow") or "")[:14]
+            extra = (x.get("reason") if st == "conflict" else None) or x.get("unit") or x.get("reason") \
+                or (x.get("arrow") or "")[:14]
+            if x.get("note"):
+                extra += f" ({x['note']})"
             if st == "done" and x.get("rows") is not None:
                 extra = f"rows {x['rows']}/{x.get('census_rows')} ({x.get('rows_source')})"
             return f"{st}{' ' + extra if extra else ''}"

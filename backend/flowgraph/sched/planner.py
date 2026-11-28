@@ -17,6 +17,7 @@ Arrow ids follow the inventory's fingerprints (model.arrow_id over type, inputs,
 id for a run equals the adopted id once that run exists with the same settings."""
 from __future__ import annotations
 
+import glob
 import os
 import re
 from collections import Counter
@@ -69,6 +70,11 @@ def _log_rows(out_root: str, prefill_rel: str) -> tuple[bool, int | None, str | 
     for m in _ROWS.finditer(text):
         rows = int(m.group(1))
     return bool(tail) and tail[-1].strip() == "done", rows, p
+
+
+def _has_parts(out_root: str, prefill_rel: str) -> bool:
+    """any rescore parquet part in the prefill output (what a resumed rescore would keep)"""
+    return bool(glob.glob(os.path.join(out_root, prefill_rel, "*", "rescore_*.parquet")))
 
 
 def _parquet_rows(out_root: str, prefill_rel: str) -> int | None:
@@ -328,10 +334,18 @@ def _prefill_state(g: M.Graph, nodes: list[M.Node], ans: dict, out_root: str, pr
         n = pre[0]
         done, rows, _log = _log_rows(out_root, pre_rel)
         if ans["state"] != "done":
-            if queued:
-                return {"state": "queued", "unit": queued["unit"], "card": queued["card"], "node": n.id}
             eng = _engine_of_log(out_root, pre_rel, cfg)
             made = f"made on {eng}" if eng else "made elsewhere?"
+            if queued and not _has_parts(out_root, pre_rel):
+                return {"state": "queued", "unit": queued["unit"], "card": queued["card"], "node": n.id,
+                        "note": f"an earlier attempt ({made}) left no rows; the chain starts fresh"}
+            if queued:
+                # the rescore resumes from the parquet parts in its output directory, keyed by question, arm and
+                # action (not by the answer text), so the chain would keep rows computed from other answers
+                return {"state": "conflict", "unit": queued["unit"], "card": queued["card"], "node": n.id,
+                        "reason": f"queued in {queued['unit']}, but a prefill output already exists ({made}) and its "
+                                  "answers are not on this machine; the rescore would resume from it and keep rows "
+                                  "computed from other answers (move it aside before the chain reaches it)"}
             return {"state": "conflict", "node": n.id,
                     "reason": f"prefill output exists ({made}) but its answers are not on this machine; "
                               "the planned prefill would write into it"}

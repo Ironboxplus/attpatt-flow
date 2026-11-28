@@ -386,3 +386,38 @@ def test_conflict_names_the_engine_found_in_a_prefill_log(world):
     p = _plan(world)
     it = _items(p)[("modela_1b", "dsa_test", 15)]
     assert "box-b" in it["prefill"]["reason"]
+
+
+def test_hand_chain_prefill_into_an_existing_output_is_a_conflict(world):
+    # the prefill rescore resumes from parquet parts already in its output directory (keyed by question, arm and
+    # action, not by the answer text), so a hand chain that will prefill new answers into a directory made from other
+    # answers keeps the old rows: reported as a conflict naming the unit, not as plain queued
+    op = world["out"].as_posix()
+    chain15 = (f"/usr/bin/bash -c ( bash tools/gen_chain.sh - 6 modela_1b:dsa_test:tmp/irl/arms_b0b1.txt:testb15:15; "
+               f"bash tools/prefill_chain.sh - 6 {op}/{PR} modela_1b=/models/modela@40960 "
+               f"{op}/{GC}/modela_1b_testb15/dsa_test )")
+    world["host"].units.append({"unit": "attpatt-testb-card6x", "active": "active", "cmd": chain15})
+    world["procs"].append(chain15)
+    p = _plan(world)
+    it = _items(p)[("modela_1b", "dsa_test", 15)]
+    assert it["answers"]["state"] == "queued"
+    assert it["prefill"]["state"] == "conflict"
+    assert "attpatt-testb-card6x" in it["prefill"]["reason"] and "resume" in it["prefill"]["reason"]
+    assert it["prefill"]["unit"] == "attpatt-testb-card6x"
+    assert p["summary"]["conflicts"] >= 1
+
+
+def test_hand_chain_prefill_into_an_output_without_rows_stays_queued(world):
+    # an earlier attempt that wrote no parquet part leaves nothing to resume from: the chain starts fresh
+    op = world["out"].as_posix()
+    d = world["out"] / PR / f"{GC}__modela_1b_testb15__dsa_test"
+    for f in (d / "modela_1b").iterdir():
+        f.unlink()
+    chain15 = (f"/usr/bin/bash -c ( bash tools/gen_chain.sh - 6 modela_1b:dsa_test:tmp/irl/arms_b0b1.txt:testb15:15; "
+               f"bash tools/prefill_chain.sh - 6 {op}/{PR} modela_1b=/models/modela@40960 "
+               f"{op}/{GC}/modela_1b_testb15/dsa_test )")
+    world["host"].units.append({"unit": "attpatt-testb-card6x", "active": "active", "cmd": chain15})
+    world["procs"].append(chain15)
+    it = _items(_plan(world))[("modela_1b", "dsa_test", 15)]
+    assert it["prefill"]["state"] == "queued" and it["prefill"]["unit"] == "attpatt-testb-card6x"
+    assert "no rows" in it["prefill"]["note"]
