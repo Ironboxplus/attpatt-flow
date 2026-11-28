@@ -103,6 +103,16 @@ def test_ready_prefill_goes_to_a_free_card_with_record_first(world):
     assert _store(world).claims(NOW)[2] == a[11]["id"]
 
 
+def test_max_dispatch_limits_one_round(world):
+    """the GPU smoke: one arrow on one card even when more are ready and more cards are free"""
+    _submit(world, _setup(world, sleep=0.5))
+    world["host"].units[1]["active"] = "inactive"
+    _w(world["out"] / GC / "modela_1b_testb12" / "dsa_test" / "modela_1b" / "census.parquet", data=b"PAR1fakePAR1")
+    r = runner.run_once(world["cfg"], str(world["out"]), world["host"], allow_gpu=True, now=NOW, max_dispatch=1)
+    assert len(r["dispatched"]) == 1 and any("max-dispatch" in x for x in r["not_dispatched"])
+    _wait_ended(world, r["dispatched"][0]["id"])
+
+
 def test_allow_gpu_0_dispatches_nothing(world):
     _submit(world, _setup(world))
     r = _once(world, allow_gpu=False)
@@ -278,10 +288,11 @@ def test_scheduler_killed_mid_run_does_not_submit_twice(world):
                           "--host-json", str(hostp), "--allow-gpu", "1", "--interval", "0.2"], env=env,
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     t = time.time()
-    while _by_seed(world)[11]["state"] == "planned":
+    units = pathlib.Path(world["cfg"]["scheduler"]["work_dir"]) / "units"
+    while _by_seed(world)[11]["state"] == "planned" or not any(units.glob("*.pid")):   # record written, unit started
         assert time.time() - t < 30
         time.sleep(0.1)
-    p.kill()
+    p.kill()                                                    # (a kill between the two: see the test above)
     p.wait()
     a = _by_seed(world)[11]
     assert a["state"] in ("submitted", "running") and a["attempts"] == 1

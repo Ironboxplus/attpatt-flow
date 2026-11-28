@@ -51,7 +51,7 @@ def _sched(a) -> int:
             print(f"submitted {r['request']}: {r['new']} new arrows, {r['existing']} already in the catalog")
         elif a.cmd == "run":
             runner.run(cfg, a.root, lambda: _host(a.host_json, cfg), allow_gpu=a.allow_gpu == "1",
-                       interval=a.interval, once=a.once)
+                       interval=a.interval, once=a.once, max_dispatch=a.max_dispatch)
         elif a.cmd == "status":
             s = runner.status(cfg, _host(a.host_json, cfg) if not a.no_host else None)
             print(json.dumps(s, ensure_ascii=False, indent=1, default=str))
@@ -173,6 +173,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--once", action="store_true")
     p.add_argument("--allow-gpu", choices=("0", "1"), default="0")
     p.add_argument("--interval", type=float, default=20.0)
+    p.add_argument("--max-dispatch", type=int, help="at most this many arrows started per round (the GPU smoke: 1)")
     p = sub.add_parser("retry")
     p.add_argument("arrow")
     p.add_argument("--reason", required=True)

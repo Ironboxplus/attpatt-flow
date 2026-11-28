@@ -342,7 +342,7 @@ def _outside(cfg: dict, out_root: str, host: hosts.HostView, st: Store, now: flo
 
 
 def run_once(cfg: dict, out_root: str, host: hosts.HostView, allow_gpu: bool, now: float | None = None,
-             backend=None) -> dict:
+             backend=None, max_dispatch: int | None = None) -> dict:
     now = time.time() if now is None else now
     s = _s(cfg)
     be = backend or backend_of(cfg)
@@ -372,6 +372,9 @@ def run_once(cfg: dict, out_root: str, host: hosts.HostView, allow_gpu: bool, no
             for a in ready:
                 if not allow_gpu:
                     not_dispatched.append(f"{a['id']}: --allow-gpu 0")
+                    continue
+                if max_dispatch is not None and len(dispatched) >= max_dispatch:
+                    not_dispatched.append(f"{a['id']}: --max-dispatch {max_dispatch} reached this round")
                     continue
                 if own + 1 > cap:
                     not_dispatched.append(f"{a['id']}: flow cap reached ({own} of {cap} flow arrows running)")
@@ -433,9 +436,10 @@ def _idle(cfg: dict, st: Store, cs: list[dict], ready_left: bool, waiting: dict,
     return out
 
 
-def run(cfg: dict, out_root: str, host_fn, allow_gpu: bool, interval: float = 20.0, once: bool = False) -> int:
+def run(cfg: dict, out_root: str, host_fn, allow_gpu: bool, interval: float = 20.0, once: bool = False,
+        max_dispatch: int | None = None) -> int:
     while True:
-        r = run_once(cfg, out_root, host_fn(), allow_gpu)
+        r = run_once(cfg, out_root, host_fn(), allow_gpu, max_dispatch=max_dispatch)
         if once:
             print(json.dumps({k: r[k] for k in ("dispatched", "not_dispatched", "waiting", "idle")}, default=str,
                              ensure_ascii=False, indent=1))
