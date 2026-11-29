@@ -7,6 +7,27 @@ remote:                         # the machine that holds the output tree (invent
   upload: /data/exp/upload_tmp
   python: /data/venvs/prod/bin/python
   threads: 4
+  code: /data/exp/flowgraph/web_code          # where sync installs this package (default work/code)
+  config_json: /data/exp/flowgraph/web_config.json   # config copy for the remote commands (default work/config.json)
+  card_workers: 16                            # processes of the remote data-card run
+deploy:                         # flowgraph deploy / refresh timer: the web view served from the remote machine
+  ssh: gpu-box
+  root: /data/exp/flowgraph/web     # releases/<sha>/, current -> releases/<sha>, previous
+  data: /data/exp/flowgraph/data    # graph.json, meta.json, status.json, cards/ (served under /data/)
+  host: 127.0.0.1                   # the address to bind; 0.0.0.0 / :: / * are refused
+  port: 8770
+  unit: flow-web                    # systemd unit of the web server
+  user: runner                      # the unit's user
+  python: /data/venvs/prod/bin/python
+  code: /data/exp/flowgraph/web_code
+  upload: /data/exp/upload_tmp
+  work: /data/exp/flowgraph         # working directory of the timers
+  config: /data/exp/flowgraph/web_config.json
+  out_root: /data/exp/out
+  attpatt_root: /data/exp/AttPatt
+  refresh_unit: flow-refresh        # timer + service: inventory, cards, export every refresh_minutes
+  refresh_minutes: 30
+  workers: 16
 local:
   attpatt_root: ../AttPatt          # local checkout: tmp/irl/reads_*.json, reports/, journals
   journals: [notes/log_a.md, notes/log_b.md]   # experiment logs, "## date time title" entries
