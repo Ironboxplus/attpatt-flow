@@ -11,6 +11,13 @@ import path from "node:path";
 import { serveData } from "./helpers";
 
 const DATA = process.env.PERF_DATA ? path.resolve(process.env.PERF_DATA) : path.resolve(__dirname, ".big");
+// the snapshot the page opens: the first project of projects.json, or a flat data directory
+const SNAP = (() => {
+  const lst = path.join(DATA, "projects.json");
+  if (!fs.existsSync(lst)) return DATA;
+  const first = (JSON.parse(fs.readFileSync(lst, "utf-8")) as { path: string }[])[0];
+  return first?.path ? path.join(DATA, first.path) : DATA;
+})();
 const OUT = path.resolve(__dirname, "..", "test-results", "perf.json");
 const results: Record<string, unknown> = { data: process.env.PERF_DATA ? "PERF_DATA" : "e2e/.big" };
 
@@ -66,8 +73,8 @@ const r1 = (x: number) => Math.round(x * 10) / 10;
 
 test("performance on a large snapshot", async ({ page }) => {
   test.setTimeout(300_000);
-  expect(fs.existsSync(path.join(DATA, "graph.json")), `no snapshot at ${DATA} (npm run fixture:big)`).toBe(true);
-  const doc = JSON.parse(fs.readFileSync(path.join(DATA, "graph.json"), "utf-8"));
+  expect(fs.existsSync(path.join(SNAP, "graph.json")), `no snapshot at ${SNAP} (npm run fixture:big)`).toBe(true);
+  const doc = JSON.parse(fs.readFileSync(path.join(SNAP, "graph.json"), "utf-8"));
   results.nodes = doc.nodes.length;
   results.experiments = (doc.experiments ?? []).length;
   if (!process.env.PERF_DATA) {

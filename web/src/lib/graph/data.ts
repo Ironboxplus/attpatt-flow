@@ -37,31 +37,66 @@ async function json<T>(url: string): Promise<T> {
   return (await r.json()) as T;
 }
 
+/** one graph = one project (plan 7.2): data/projects.json lists them, each snapshot under data/<path>/ */
+export interface Project { id: string; name: string; path: string }
+
+let current: Project = { id: "", name: "", path: "" };
+
+/** the project list; a flat data directory (no projects.json) is one project read in place */
+export async function loadProjects(): Promise<Project[]> {
+  try {
+    const lst = API ? (await json<{ projects: Project[] }>(`${API}/api/projects`)).projects
+      : await json<Project[]>(`${BASE}/projects.json`);
+    if (Array.isArray(lst) && lst.length) return lst;
+  } catch { /* flat layout */ }
+  return [{ id: "", name: "", path: "" }];
+}
+
+/** pick the project whose files the loaders read; the caches of the previous one are dropped */
+export function selectProject(p: Project): void {
+  current = p;
+  indexPromise = null;
+  cardCache.clear();
+}
+
+export function currentProject(): Project {
+  return current;
+}
+
+function dir(): string {
+  return current.path ? `${BASE}/${current.path}` : BASE;
+}
+
+function api(path: string): string {
+  return current.id ? `${API}${path}?project=${encodeURIComponent(current.id)}` : `${API}${path}`;
+}
+
 export async function loadGraph(): Promise<GraphDoc> {
   if (API) {
-    const [g, meta] = await Promise.all([json<GraphDoc>(`${API}/api/graph`), json<Record<string, unknown>>(`${API}/api/meta`)]);
+    const [g, meta] = await Promise.all([json<GraphDoc>(api("/api/graph")), json<Record<string, unknown>>(api("/api/meta"))]);
     return { ...g, meta: { ...(g.meta ?? {}), export: meta } };
   }
-  const [doc, meta] = await Promise.all([json<GraphDoc>(`${BASE}/graph.json`), json<Record<string, unknown>>(`${BASE}/meta.json`).catch(() => ({}))]);
+  const base = dir();
+  const [doc, meta] = await Promise.all([json<GraphDoc>(`${base}/graph.json`), json<Record<string, unknown>>(`${base}/meta.json`).catch(() => ({}))]);
   const withMeta = { ...doc, meta: { ...(doc.meta ?? {}), export: meta } };
   if (!doc.sharded || !doc.shards?.length) return withMeta;
-  const parts = await Promise.all(doc.shards.map((s) => json<{ nodes: GNode[]; arrows: GArrow[] }>(`${BASE}/${s.file}`)));
+  const parts = await Promise.all(doc.shards.map((s) => json<{ nodes: GNode[]; arrows: GArrow[] }>(`${base}/${s.file}`)));
   return mergeShards(withMeta, parts);
 }
 
 export async function loadStatus(): Promise<RunStatus | null> {
   try {
-    return await json<RunStatus>(API ? `${API}/api/status` : `${BASE}/status.json`);
+    return await json<RunStatus>(API ? api("/api/status") : `${dir()}/status.json`);
   } catch {
     return null;
   }
 }
 
-// which nodes have a card (cards/index.json), fetched once
+// which nodes have a card (cards/index.json), fetched once per project
 let indexPromise: Promise<Set<string>> | null = null;
 
 export function loadCardIndex(): Promise<Set<string>> {
-  indexPromise ??= fetch(`${BASE}/cards/index.json`, { cache: "no-store" })
+  indexPromise ??= fetch(`${dir()}/cards/index.json`, { cache: "no-store" })
     .then((r) => (r.ok ? (r.json() as Promise<{ nodes?: Record<string, unknown> }>) : { nodes: {} }))
     .then((d) => new Set(Object.keys(d.nodes ?? {}))).catch(() => new Set<string>());
   return indexPromise;
@@ -73,7 +108,7 @@ const cardCache = new Map<string, Promise<DataCard | ExpCard | null>>();
 export function loadCard<T extends DataCard | ExpCard>(id: string): Promise<T | null> {
   let p = cardCache.get(id);
   if (!p) {
-    p = fetch(`${BASE}/cards/${encodeURIComponent(id)}.json`, { cache: "no-store" })
+    p = fetch(`${dir()}/cards/${encodeURIComponent(id)}.json`, { cache: "no-store" })
       .then((r) => (r.ok ? (r.json() as Promise<DataCard | ExpCard>) : null)).catch(() => null);
     cardCache.set(id, p);
   }

@@ -7,10 +7,13 @@ import { cn } from "@/lib/utils";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 
 // One cell = one model x one dataset; values are per cell, never averaged over datasets.
-export function CellMatrix({ cells, models, datasets, focus, onFocus }: {
+export function CellMatrix({ cells, models, datasets, focus, onFocus, onLocate }: {
   cells: Cell[]; models: string[]; datasets: string[]; focus: string | null; onFocus: (lane: string | null) => void;
+  /** phone: the tooltip's numbers are shown under the matrix for the tapped cell, with a button to go to the graph */
+  onLocate?: () => void;
 }) {
   const at = new Map(cells.map((c) => [`${c.model}|${c.dataset}`, c]));
+  const [fm, fd] = focus ? focus.split("|") : [null, null];
   return (
     <section aria-label="单元总览" className="flex flex-col gap-2">
       <header className="flex items-baseline justify-between">
@@ -26,6 +29,14 @@ export function CellMatrix({ cells, models, datasets, focus, onFocus }: {
           <Row key={m} m={m} datasets={datasets} at={at} focus={focus} onFocus={onFocus} />
         ))}
       </div>
+      {onLocate && focus && fm && fd && (
+        <div className="rounded-md border bg-card p-2.5" data-testid="cell-detail">
+          <CellInfo m={fm} d={fd} c={at.get(focus)} hint={false} />
+          <button type="button" className="mt-2 h-11 w-full rounded-md border text-[13px]" onClick={onLocate} data-testid="cell-locate">
+            在图上看这个单元的实验
+          </button>
+        </div>
+      )}
     </section>
   );
 }
@@ -72,24 +83,32 @@ function Row({ m, datasets, at, focus, onFocus }: {
               </button>
             </TooltipTrigger>
             <TooltipContent side="right" className="max-w-[260px]">
-              <div className="space-y-0.5 text-[11px]">
-                <div className="font-mono font-semibold">{m} · {datasetLabel(d)}</div>
-                {l ? (
-                  <>
-                    <div>router − 固定插法：{formatPp(l.router_minus_fixed)} pp</div>
-                    <div>router − 不插入：{formatPp(l.router_value)} pp</div>
-                    <div>插入比例：{l.insert_share != null ? `${Math.round(l.insert_share * 100)}%` : "–"}</div>
-                    <div>种子：{l.per_seed.map((s) => `${s.seed ?? "?"}:${formatPp(s.router_minus_fixed)}`).join("  ")}</div>
-                    <div className="text-muted-foreground">读数组 {c?.read_groups ?? 0} 个；显示最新一组（{l.updated.slice(0, 10)}）</div>
-                  </>
-                ) : <div>这个单元还没有读数</div>}
-                {c && <div className="text-muted-foreground">在跑 {c.running} · 失败 {c.failed}</div>}
-                <div className="text-muted-foreground">点击定位到这一行</div>
-              </div>
+              <CellInfo m={m} d={d} c={c} hint />
             </TooltipContent>
           </Tooltip>
         );
       })}
     </>
+  );
+}
+
+/** a cell's latest read (the desktop tooltip; on a phone shown under the matrix) */
+function CellInfo({ m, d, c, hint }: { m: string; d: string; c: Cell | undefined; hint: boolean }) {
+  const l = c?.latest ?? null;
+  return (
+    <div className="space-y-0.5 text-[11px]">
+      <div className="font-mono font-semibold">{m} · {datasetLabel(d)}</div>
+      {l ? (
+        <>
+          <div>router − 固定插法：{formatPp(l.router_minus_fixed)} pp</div>
+          <div>router − 不插入：{formatPp(l.router_value)} pp</div>
+          <div>插入比例：{l.insert_share != null ? `${Math.round(l.insert_share * 100)}%` : "–"}</div>
+          <div>种子：{l.per_seed.map((s) => `${s.seed ?? "?"}:${formatPp(s.router_minus_fixed)}`).join("  ")}</div>
+          <div className="text-muted-foreground">读数组 {c?.read_groups ?? 0} 个；显示最新一组（{l.updated.slice(0, 10)}）</div>
+        </>
+      ) : <div>这个单元还没有读数</div>}
+      {c && <div className="text-muted-foreground">在跑 {c.running} · 失败 {c.failed}</div>}
+      {hint && <div className="text-muted-foreground">点击定位到这一行</div>}
+    </div>
   );
 }

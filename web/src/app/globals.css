@@ -174,6 +174,22 @@
   border-radius: 8px;
   overflow: hidden;
 }
+/* phone sheets: every control is a 44 px tap target (links in text rows included) */
+.touch-targets button,
+.touch-targets select,
+.touch-targets summary {
+  min-height: 44px;
+  min-width: 44px;
+}
+/* phone: 44 px tap targets for zoom / fit, clear of the bottom bar */
+.flow-mobile .react-flow__controls-button {
+  width: 44px;
+  height: 44px;
+}
+.flow-mobile .react-flow__controls-button svg {
+  max-width: 16px;
+  max-height: 16px;
+}
 
 /* running arrows: marching dashes */
 @keyframes flow-march {

@@ -57,6 +57,8 @@ export interface GArrow {
   inputs: string[];
   outputs: string[];
   script: string | null;
+  /** the scanner's own text (English); script is its Chinese label */
+  script_raw?: string | null;
   params: Record<string, unknown>;
   card: string | null;
   unit: string | null;
@@ -124,6 +126,8 @@ export interface Experiment {
   stage: number;
   title: string;
   what: string;
+  /** step descriptions of the producing arrows, each member's model / dataset / seed as placeholders */
+  scripts?: { text: string; count: number }[];
   members: string[];
   coverage: { cells: Record<string, CoverageRow>; extra: (CoverageRow & { cell: string })[]; missing: string[]; per_cell: boolean };
   done: number;
@@ -136,6 +140,20 @@ export interface Experiment {
   notes: number;
   attachments: string[];
   attachments_total: number;
+  /** the experiment setting (plan 7.4): every field with the file it was read from */
+  setting?: SettingRow[];
+  /** false = the setting could not be read; the experiment holds this one node only */
+  setting_complete?: boolean;
+  /** member id -> "重复：…" / "已被替代：…" (same cell + seed counted once) */
+  member_marks?: Record<string, string>;
+}
+
+export interface SettingRow {
+  field: string;
+  label: string;
+  value: unknown;
+  from: string | null;
+  in_signature: boolean;
 }
 
 export interface ExpEdge {
@@ -204,5 +222,7 @@ export interface ExpCard {
 export interface RunStatus {
   time?: string;
   running: { unit: string; card: number | null; paths: string[]; command: string }[];
-  cards: { card: number; mem_used_mib: number; mem_total_mib: number; util: number }[];
+  /** this tool's own units and timers: listed, never counted as running tasks */
+  services?: { unit: string; type: "service" | "timer" }[];
+  cards:{ card: number; mem_used_mib: number; mem_total_mib: number; util: number }[];
 }

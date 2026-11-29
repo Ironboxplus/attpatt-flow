@@ -5,6 +5,7 @@
 // bars, a native tooltip per bar): about a dozen tiny charts per card, no chart library needed for that.
 import type { ColumnInfo, DataCard } from "@/lib/types";
 import { cn } from "@/lib/utils";
+import { Clamp } from "./clamp";
 
 const TYPE_LABEL: Record<string, string> = {
   int: "整数", float: "小数", bool: "布尔", string_label: "类别", string_text: "文本（长度）", list: "列表（长度）",
@@ -110,7 +111,7 @@ export function DataCardView({ card }: { card: DataCard }) {
                 <tr key={i} className="border-t align-top">
                   {cols.map((c) => (
                     <td key={c.column_name} className={cn("max-w-[220px] border-r px-2 py-1 font-mono last:border-r-0")}>
-                      <div className="line-clamp-3 break-all">{cell(r[c.column_name])}</div>
+                      <Clamp className="break-all">{cell(r[c.column_name])}</Clamp>
                     </td>
                   ))}
                 </tr>

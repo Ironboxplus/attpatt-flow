@@ -33,9 +33,14 @@ export interface CanvasProps {
   onSelect: (id: string | null) => void;
   onSelectEdge: (id: string) => void;
   onToggle: (id: string) => void;
+  /** a phone: open at a zoom where card titles are readable, larger controls, no page scrolling over the canvas */
+  mobile?: boolean;
 }
 
-function Camera({ placement, focusNode, layoutKey }: { placement: Placement | null; focusNode: CanvasProps["focusNode"]; layoutKey: string }) {
+// a phone opens at this zoom (a 280 px card is ~240 px wide, its 13 px title ~11 px): readable, one column at a time
+export const MOBILE_ZOOM = 0.85;
+
+function Camera({ placement, focusNode, layoutKey, mobile }: { placement: Placement | null; focusNode: CanvasProps["focusNode"]; layoutKey: string; mobile?: boolean }) {
   const rf = useReactFlow();
   const width = useRF((s) => s.width);
   const fitted = useRef<string>("");
@@ -45,9 +50,9 @@ function Camera({ placement, focusNode, layoutKey }: { placement: Placement | nu
     fitted.current = layoutKey;
     if (!first) return;                              // later layouts keep the camera (expanding moves cards, not the view)
     // wide enough to read titles and edge labels (>= 0.62); the rest of the flow is a pan to the right
-    const zoom = Math.max(0.62, Math.min(0.9, (width - 64) / Math.max(1, placement.width)));
-    rf.setViewport({ x: 16, y: 8, zoom }, { duration: 250 });
-  }, [placement, layoutKey, rf, width]);
+    const zoom = mobile ? MOBILE_ZOOM : Math.max(0.62, Math.min(0.9, (width - 64) / Math.max(1, placement.width)));
+    rf.setViewport({ x: mobile ? 8 : 16, y: 8, zoom }, { duration: 250 });
+  }, [placement, layoutKey, rf, width, mobile]);
   useEffect(() => {
     if (!focusNode || !placement) return;
     const p = placement.positions[focusNode.id];
@@ -129,7 +134,8 @@ function CanvasInner(p: CanvasProps) {
   }, [p.placement, p.view]);
 
   return (
-    <div ref={root} className={animated ? "flow-animated relative h-full w-full" : "relative h-full w-full"}
+    <div ref={root} className={(animated ? "flow-animated relative h-full w-full" : "relative h-full w-full") + (p.mobile ? " flow-mobile" : "")}
+         style={{ touchAction: "none" }}
          data-testid="canvas" data-ready={p.placement && !p.layingOut ? "1" : "0"} data-cards={nodes.length}>
       {(!p.placement || p.layingOut) && (
         <div className="pointer-events-none absolute left-1/2 top-3 z-10 flex -translate-x-1/2 items-center gap-2 rounded-md border bg-card px-2.5 py-1 text-[12px] text-muted-foreground shadow-sm">
@@ -165,7 +171,7 @@ function CanvasInner(p: CanvasProps) {
           maskColor="color-mix(in oklch, var(--canvas) 70%, transparent)"
           style={{ width: 150, height: 96, border: "1px solid var(--border)", borderRadius: 8, marginRight: 56 }}
         />
-        <Camera placement={p.placement} focusNode={p.focusNode} layoutKey={layoutKey} />
+        <Camera placement={p.placement} focusNode={p.focusNode} layoutKey={layoutKey} mobile={p.mobile} />
         <ZoomFlag onChange={setFar} />
         {p.placement && <StageHeaders placement={p.placement} />}
       </ReactFlow>

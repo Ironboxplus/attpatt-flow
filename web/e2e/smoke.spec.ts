@@ -34,7 +34,7 @@ test("side panel of a read experiment: summary, per-cell results, data card", as
   await page.getByRole("dialog").getByRole("button", { name: "读数", exact: true }).click();
   await page.keyboard.press("Escape");
   // a read experiment of the tree (the reads copied from another machine have no files here, so no data card)
-  const read = page.locator('.react-flow__node:has([data-kind="read"])').filter({ hasText: REAL ? "" : "v4_test" }).first();
+  const read = page.locator('.react-flow__node:has([data-kind="read"])').filter({ hasText: REAL ? "" : "读数（v4）" }).first();
   await expect(read).toBeVisible({ timeout: 15_000 });
   await read.click();
   const panel = page.getByTestId("side-panel");
@@ -53,7 +53,8 @@ test("side panel of a read experiment: summary, per-cell results, data card", as
 test("an answers experiment shows its data card with column histograms", async ({ page }) => {
   test.skip(REAL, "fixture only");
   await open(page);
-  const ans = page.locator('.react-flow__node:has([data-kind="answers"])').first();
+  // a training-answers experiment (census files, so data cards); the running test runs have none yet
+  const ans = page.locator('.react-flow__node:has([data-kind="answers"])').filter({ hasText: "训练集回答" }).first();
   await ans.click();
   const panel = page.getByTestId("side-panel");
   await expect(panel.getByTestId("column-table")).toBeVisible({ timeout: 10_000 });
@@ -148,4 +149,25 @@ test("dark theme and colour-vision check", async ({ page }) => {
   await page.evaluate(() => { document.documentElement.classList.remove("cvd-deutan"); document.documentElement.classList.add("cvd-gray"); });
   await page.waitForTimeout(200);
   await shot(page, "cvd-gray");
+});
+
+test("two projects: the header switch loads only the other project's graph", async ({ page }) => {
+  test.skip(REAL, "fixture only");
+  const second = JSON.parse(fs.readFileSync(path.join(FIXTURE, "demo_b", "graph.json"), "utf-8"));
+  const first = JSON.parse(fs.readFileSync(path.join(FIXTURE, "demo", "graph.json"), "utf-8"));
+  await open(page);
+  const sw = page.getByTestId("project-switch");
+  await expect(sw).toBeVisible();
+  await expect(sw.locator("option")).toHaveCount(2);
+  await expect(page.getByTestId("snapshot-time")).toContainText(`${first.experiments.length} 个实验`);
+  await sw.selectOption("demo_b");
+  await expect(page).toHaveURL(/project=demo_b/);
+  await expect(page.getByTestId("canvas")).toHaveAttribute("data-ready", "1", { timeout: 30_000 });
+  await expect(page.getByTestId("snapshot-time")).toContainText(`${second.experiments.length} 个实验 · ${second.nodes.length} 个数据节点`);
+  await expect(page.getByTestId("project-switch")).toHaveValue("demo_b");
+  // nothing of the first project on the canvas: its titles are not there
+  const titles = new Set<string>(second.experiments.map((e: { title: string }) => e.title));
+  const own = first.experiments.map((e: { title: string }) => e.title).filter((t: string) => !titles.has(t));
+  const shown = await page.locator('[data-testid="xcard"]').allInnerTexts();
+  expect(shown.some((t) => own.some((o: string) => t.includes(o)))).toBe(false);
 });

@@ -4,7 +4,7 @@
 // after the Hugging Face dataset card: 概要 / 结果说明了什么 / 问题 / 实际数据 / 怎么生成的 / 附件和记录.
 import { useEffect, useMemo, useState } from "react";
 import { ChevronRight, ChevronsDownUp, Copy, X } from "lucide-react";
-import type { DataCard, ExpCard, GArrow, GNode, GraphDoc, NoteRef, Verdict } from "@/lib/types";
+import type { DataCard, ExpCard, Experiment, GArrow, GNode, GraphDoc, NoteRef, Verdict } from "@/lib/types";
 import type { XEdge, XNode, XView } from "@/lib/graph/xview";
 import { gridOf, VERB } from "@/lib/graph/xview";
 import { loadCard, loadCardIndex } from "@/lib/graph/data";
@@ -14,6 +14,7 @@ import { KIND_ICON, STATUS_ICON, STATUS_VAR } from "@/components/flow/icons";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { DataCardView } from "./data-card";
+import { Clamp } from "./clamp";
 
 const VERDICT_LABEL: Record<Verdict["kind"], string> = { registered: "登记的规则", judgment: "判断", result: "结果" };
 const STATE_LABEL = { done: "跑完", partial: "部分", running: "在跑", failed: "失败", none: "未跑" } as const;
@@ -93,7 +94,7 @@ function ResultTable({ x, card, doc }: { x: XNode; card: ExpCard | null; doc: Gr
       insert_share: num(m.metrics.insert_share), seeds: m.partition.seeds, n: 1, fixed_value: null }] as const);
     if (cells.length) {
       rows.push(
-        <table key="read" className="w-full text-[11.5px]" data-testid="read-table">
+        <div key="read" className="scrollbar-thin overflow-x-auto" data-testid="read-scroll"><table className="w-full min-w-[380px] whitespace-nowrap text-[11.5px]" data-testid="read-table">
           <thead className="text-muted-foreground"><tr className="text-left">
             <th className="font-normal">格子</th><th className="text-right font-normal">router − 不插入</th>
             <th className="text-right font-normal">router − 固定</th><th className="text-right font-normal">插入比例</th>
@@ -109,7 +110,7 @@ function ResultTable({ x, card, doc }: { x: XNode; card: ExpCard | null; doc: Gr
               </tr>
             ))}
           </tbody>
-        </table>,
+        </table></div>,
       );
     }
   }
@@ -117,7 +118,7 @@ function ResultTable({ x, card, doc }: { x: XNode; card: ExpCard | null; doc: Gr
     const arms = [...new Set(Object.values(card.cells).flatMap((c) => Object.keys((c.accuracy as Record<string, number>) ?? {})))].slice(0, 6);
     if (arms.length) {
       rows.push(
-        <table key="acc" className="w-full text-[11.5px]" data-testid="acc-table">
+        <div key="acc" className="scrollbar-thin overflow-x-auto"><table className="w-full min-w-[380px] whitespace-nowrap text-[11.5px]" data-testid="acc-table">
           <thead className="text-muted-foreground"><tr className="text-left"><th className="font-normal">格子（正确率，种子均值）</th>
             {arms.map((a) => <th key={a} className="text-right font-mono font-normal">{a}</th>)}<th className="text-right font-normal">种子</th></tr></thead>
           <tbody>
@@ -129,7 +130,7 @@ function ResultTable({ x, card, doc }: { x: XNode; card: ExpCard | null; doc: Gr
               </tr>
             ))}
           </tbody>
-        </table>,
+        </table></div>,
       );
     }
   }
@@ -173,7 +174,7 @@ function Analysis({ card }: { card: DataCard }) {
     const ex = (a.examples as { arm: string; query: string; response: string }[] | undefined) ?? [];
     return (
       <div className="space-y-2 text-[11.5px]" data-testid="analysis">
-        <table className="w-full">
+        <div className="scrollbar-thin overflow-x-auto"><table className="w-full min-w-[400px] whitespace-nowrap">
           <thead className="text-muted-foreground"><tr className="text-left"><th className="font-normal">臂</th><th className="text-right font-normal">题数</th>
             <th className="text-right font-normal">正确率</th><th className="text-right font-normal">平均回答长度</th><th className="text-right font-normal">到最大长度</th></tr></thead>
           <tbody>
@@ -185,13 +186,13 @@ function Analysis({ card }: { card: DataCard }) {
               </tr>
             ))}
           </tbody>
-        </table>
+        </table></div>
         {pairs && <p className="text-muted-foreground">逐题配对 b0 × b1：都对 {pairs.both_right} · 都错 {pairs.both_wrong} · 只 b0 对 {pairs.only_b0} · 只 b1 对 {pairs.only_b1}</p>}
         {ex.slice(0, 2).map((e, i) => (
           <div key={i} className="rounded-md border bg-card p-2">
             <div className="mb-0.5 font-mono text-[10.5px] text-muted-foreground">样例 {i + 1} · {e.arm}</div>
-            <p className="line-clamp-3 break-words"><b className="font-medium">题：</b>{e.query}</p>
-            <p className="line-clamp-3 break-words text-muted-foreground"><b className="font-medium text-foreground">答：</b>{e.response}</p>
+            <Clamp className="break-words"><b className="font-medium">题：</b>{e.query}</Clamp>
+            <Clamp className="break-words text-muted-foreground"><b className="font-medium text-foreground">答：</b>{e.response}</Clamp>
           </div>
         ))}
       </div>
@@ -228,7 +229,10 @@ function ArrowCard({ a, label }: { a: GArrow; label: (id: string) => string }) {
         <span className="text-muted-foreground">{EDGE_LABEL[a.edge_source]}</span>
         <span className="ml-auto" style={{ color: STATUS_VAR[a.status] }}>{STATUS_LABEL[a.status]}</span>
       </div>
-      {a.script && <div className="break-all font-mono text-[11px] text-muted-foreground">{a.script}</div>}
+      {a.script && <div className="break-all text-[11px] text-muted-foreground">{a.script}</div>}
+      {a.script_raw && a.script_raw !== a.script && (
+        <div className="break-all font-mono text-[10.5px] text-muted-foreground/80" data-testid="script-raw">原文：{a.script_raw}</div>
+      )}
       <div className="flex flex-wrap gap-x-3 text-muted-foreground">
         {a.card && <span>卡 <b className="font-mono font-medium text-foreground">{a.card}</b></span>}
         {a.unit && <span className="break-all">单元 <b className="font-mono font-medium text-foreground">{a.unit}</b></span>}
@@ -243,6 +247,52 @@ function ArrowCard({ a, label }: { a: GArrow; label: (id: string) => string }) {
             <ChevronRight className={cn("size-3 transition-transform", open && "rotate-90")} />参数
           </button>
           {open && <pre className="scrollbar-thin mt-1 max-h-48 overflow-auto rounded bg-muted px-2 py-1 font-mono text-[10.5px] leading-snug">{params}</pre>}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function settingText(v: unknown): string {
+  if (v === null || v === undefined) return "未读到";
+  if (typeof v === "string") return v;
+  if (Array.isArray(v)) return v.map((x) => (typeof x === "string" ? x : JSON.stringify(x))).join("，");
+  return JSON.stringify(v);
+}
+
+/** the "实验设置" table (plan 7.4): what makes the members one experiment, each value with its source file */
+function SettingTable({ exp, label }: { exp: Experiment; label: (id: string) => string }) {
+  const rows = exp.setting ?? [];
+  const marks = Object.entries(exp.member_marks ?? {});
+  return (
+    <div className="mt-3" data-testid="exp-setting">
+      <div className="mb-1 flex items-center gap-2 text-[11.5px] font-medium">
+        实验设置
+        {exp.setting_complete === false && <span className="rounded px-1 text-[10.5px]" style={{ color: "var(--st-partial)", border: "1px solid currentColor" }}>设置未读到</span>}
+      </div>
+      {rows.length ? (
+        <div className="overflow-x-auto rounded-md border" data-testid="setting-scroll">
+          <table className="w-full min-w-[420px] text-[11px]">
+            <thead className="bg-muted/50 text-muted-foreground"><tr><th className="px-2 py-1 text-left font-normal">字段</th><th className="px-2 py-1 text-left font-normal">值</th><th className="px-2 py-1 text-left font-normal">读自</th></tr></thead>
+            <tbody>
+              {rows.map((r, i) => (
+                <tr key={`${r.field}-${i}`} className="border-t align-top">
+                  <td className="whitespace-nowrap px-2 py-1">{r.label}{!r.in_signature && <span className="text-muted-foreground">（不计入）</span>}</td>
+                  <td className="break-all px-2 py-1 font-mono" style={r.value == null ? { color: "var(--st-partial)" } : undefined}>{settingText(r.value)}</td>
+                  <td className="break-all px-2 py-1 font-mono text-muted-foreground">{r.from ?? "–"}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ) : <Muted>收编时没有读到任何设置字段</Muted>}
+      {marks.length > 0 && (
+        <div className="mt-2 text-[11px]" data-testid="member-marks">
+          <span className="text-muted-foreground">同一格子同一种子只算一次，另外 {marks.length} 个成员：</span>
+          <ul className="mt-0.5 space-y-0.5">
+            {marks.slice(0, 6).map(([id, m]) => <li key={id} className="break-all"><span className="font-mono">{label(id)}</span> · {m}</li>)}
+            {marks.length > 6 && <li className="text-muted-foreground">共 {marks.length} 个</li>}
+          </ul>
         </div>
       )}
     </div>
@@ -338,8 +388,8 @@ export function CardPanel({ x, doc, view, theme, models, datasets, chain, expand
           <div className="mt-2 flex flex-wrap gap-x-4 gap-y-0.5 text-[11px] text-muted-foreground">
             <span>时间 <b className="font-mono font-medium text-foreground">{fmtTime(x.exp?.time.start ?? x.time)} → {fmtTime(x.exp?.time.end ?? x.time)}</b></span>
             <span>机器 <b className="font-mono font-medium text-foreground">{(x.exp?.machines ?? [...new Set(x.members.map((m) => m.machine ?? "?"))]).join(", ") || "–"}</b></span>
-            {x.exp && <span className="break-all">路径模式 <b className="font-mono font-medium text-foreground">{x.exp.key}</b></span>}
           </div>
+          {x.exp && <SettingTable exp={x.exp} label={label} />}
         </Section>
 
         <Section n={2} title="结果说明了什么" testid="sec-results">
@@ -357,7 +407,7 @@ export function CardPanel({ x, doc, view, theme, models, datasets, chain, expand
         <Section n={4} title="实际数据" testid="sec-data" extra={x.members.length > 1 ? (
           <select className="max-w-[210px] rounded-md border bg-background px-1.5 py-0.5 font-mono text-[11px]" value={member ?? ""}
                   aria-label="选择成员" onChange={(e) => setMemberPick({ card: x.id, member: e.target.value })} data-testid="member-pick">
-            {x.members.slice(0, 200).map((m) => <option key={m.id} value={m.id}>{m.partition.model ?? ""} {m.partition.dataset ?? ""} {m.partition.seeds.length ? `s${m.partition.seeds.join(",")}` : ""} {m.label.slice(-40)}</option>)}
+            {x.members.slice(0, 200).map((m) => <option key={m.id} value={m.id}>{m.partition.model ?? ""} {m.partition.dataset ?? ""} {m.partition.seeds.length ? `s${m.partition.seeds.join(",")}` : ""} {m.label.slice(-40)}{x.exp?.member_marks?.[m.id] ? ` · ${x.exp.member_marks[m.id].split("：")[0]}` : ""}</option>)}
           </select>) : undefined}>
           {card === undefined ? <Muted>读取数据卡片…</Muted> : card === null ? <Muted>这个成员没有数据卡片（没有数据文件，或卡片还没生成）</Muted> : (
             <div className="space-y-3">
@@ -368,6 +418,12 @@ export function CardPanel({ x, doc, view, theme, models, datasets, chain, expand
         </Section>
 
         <Section n={5} title="怎么生成的" testid="sec-made">
+          {x.exp?.scripts && x.exp.scripts.length > 0 && (
+            <div className="mb-2 text-[11.5px]" data-testid="exp-scripts">
+              <div className="text-muted-foreground">{x.exp.scripts.length > 1 ? `${x.exp.scripts.length} 种脚本` : "脚本"}（模型 / 数据集 / 种子写成 {"{M}"} / {"{D}"} / {"{seed}"}）：</div>
+              <ul className="space-y-0.5">{x.exp.scripts.map((s) => <li key={s.text} className="break-all">{s.text} <span className="text-muted-foreground">×{s.count}</span></li>)}</ul>
+            </div>
+          )}
           {producers.length ? (
             <div className="space-y-2">
               {producers.slice(0, 3).map((a) => <ArrowCard key={a.id} a={a} label={label} />)}

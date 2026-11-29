@@ -1,8 +1,8 @@
 "use client";
 
-import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { AnimatePresence, motion } from "motion/react";
-import { LayoutGrid, LoaderCircle, Moon, Search, Sun, Workflow } from "lucide-react";
+import { ChevronUp, LayoutGrid, LoaderCircle, Moon, Search, SlidersHorizontal, Sun, Workflow } from "lucide-react";
 import type { GraphDoc, RunStatus } from "@/lib/types";
 import { buildXView, type XView } from "@/lib/graph/xview";
 import { ALL_FILTER, type Filter } from "@/lib/graph/filter";
@@ -10,7 +10,7 @@ import { lineage } from "@/lib/graph/lineage";
 import { focusRange, iso, ms, visibleAt } from "@/lib/graph/timeline";
 import type { Placement } from "@/lib/graph/xlayout";
 import { runLayout } from "@/lib/graph/runLayout";
-import { loadGraph, loadStatus, normalizeDoc } from "@/lib/graph/data";
+import { loadGraph, loadProjects, loadStatus, normalizeDoc, selectProject, type Project } from "@/lib/graph/data";
 import { flowStore, useFlow } from "@/lib/graph/store";
 import type { Theme } from "@/lib/graph/palette";
 import { Canvas } from "@/components/flow/canvas";
@@ -23,6 +23,8 @@ import { SearchDialog } from "@/components/panels/search";
 import { Button } from "@/components/ui/button";
 import { Kbd } from "@/components/ui/kbd";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { BottomSheet } from "@/components/ui/bottom-sheet";
+import { useIsMobile } from "@/lib/use-mobile";
 
 const REPLAY_MS = 14000;
 const MemoCanvas = memo(Canvas);
@@ -46,15 +48,42 @@ function useTheme(): [Theme, () => void] {
 }
 
 // the side panel follows the store on its own, so a selection does not re-render the page around the canvas
-const SideHost = memo(function SideHost({ doc, view, theme, models, datasets, expanded, onSelect, onToggle }: {
+const SideHost = memo(function SideHost({ doc, view, theme, models, datasets, expanded, onSelect, onToggle, mobile }: {
   doc: GraphDoc; view: XView; theme: Theme; models: string[]; datasets: string[]; expanded: Set<string>;
-  onSelect: (id: string | null) => void; onToggle: (id: string) => void;
+  onSelect: (id: string | null) => void; onToggle: (id: string) => void; mobile: boolean;
 }) {
   const selected = useFlow((s) => s.selected);
   const selectedEdge = useFlow((s) => s.edge);
   const chain = useFlow((s) => s.chain);
   const selectedNode = selected ? view.nodes.find((n) => n.id === selected) ?? null : null;
   const edge = selectedEdge ? view.edges.find((e) => e.id === selectedEdge) ?? null : null;
+  const close = useCallback(() => {
+    flowStore.getState().select(null);
+    flowStore.getState().selectEdge(null);
+  }, []);
+  // phone: the sheet and the card's title come first (in the card's own font: a new weight / size costs ~90 ms of first
+  // text layout on a slowed phone), the panel's sections a render later (a slow phone shows the
+  // sheet at once instead of after the whole panel)
+  const shownNode = useDeferredValue(selectedNode);
+  if (mobile) {
+    // the same panels in a bottom sheet (half screen, drag up for full, down to close)
+    const pending = selectedNode && shownNode?.id !== selectedNode.id;
+    return (
+      <BottomSheet open={!!(selectedNode || edge)} onClose={close} label="卡片详情" testid="detail-sheet" closeButton={false}>
+        {pending ? (
+          <div className="px-4 pt-1" data-testid="sheet-pending">
+            <h2 className="text-[12px] font-medium leading-snug">{selectedNode.title}</h2>
+            <p className="mt-2 text-[12px] text-muted-foreground">读取…</p>
+          </div>
+        ) : selectedNode ? (
+          <CardPanel key={selectedNode.id} x={selectedNode} doc={doc} view={view} theme={theme} models={models} datasets={datasets}
+                     chain={chain} expanded={expanded.has(selectedNode.id)} onClose={close} onToggle={onToggle} onSelect={onSelect} />
+        ) : edge ? (
+          <EdgePanel e={edge} doc={doc} view={view} onClose={close} onSelect={onSelect} />
+        ) : null}
+      </BottomSheet>
+    );
+  }
   return (
     <AnimatePresence>
       {(selectedNode || edge) && (
@@ -91,13 +120,33 @@ export function App() {
   const [playing, setPlaying] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [leftOpen, setLeftOpen] = useState(false);
+  const [projects, setProjects] = useState<Project[]>([]);
+  const mobile = useIsMobile();
+  const [filterOpen, setFilterOpen] = useState(false);
+  const [timelineOpen, setTimelineOpen] = useState(false);
+  const [project, setProject] = useState<Project | null>(null);
 
+  // one graph = one project: the project of ?project=, else the first of projects.json
   useEffect(() => {
-    loadGraph().then(normalizeDoc).then(setDoc).catch((e: Error) => setError(e.message));
-    const poll = () => loadStatus().then((s) => s && setStatus(s));
-    poll();
-    const t = setInterval(poll, 30000);
+    let t: ReturnType<typeof setInterval> | undefined;
+    loadProjects().then((lst) => {
+      const want = new URLSearchParams(window.location.search).get("project");
+      const p = lst.find((x) => x.id === want) ?? lst[0];
+      selectProject(p);
+      setProjects(lst);
+      setProject(p);
+      loadGraph().then(normalizeDoc).then(setDoc).catch((e: Error) => setError(e.message));
+      const poll = () => loadStatus().then((s) => s && setStatus(s));
+      poll();
+      t = setInterval(poll, 30000);
+    }).catch((e: Error) => setError(e.message));
     return () => clearInterval(t);
+  }, []);
+  // switching loads the other project's page (nothing of the current graph is kept)
+  const switchProject = useCallback((id: string) => {
+    const u = new URL(window.location.href);
+    u.searchParams.set("project", id);
+    window.location.assign(u.toString());
   }, []);
 
   useEffect(() => {
@@ -236,8 +285,9 @@ export function App() {
 
   const onFocusCell = useCallback((lane: string | null) => {
     setFocusCell(lane);
-    setLeftOpen(false);
-  }, []);
+    if (!mobile) setLeftOpen(false);              // phone: the sheet stays and shows the cell's numbers
+  }, [mobile]);
+  const onLocateCell = useCallback(() => setLeftOpen(false), []);
 
   if (error) {
     return <div className="flex h-dvh items-center justify-center p-8 text-[13px]"><div className="max-w-lg"><b>读不到快照</b><p className="mt-1 font-mono text-muted-foreground">{error}</p></div></div>;
@@ -250,44 +300,80 @@ export function App() {
   const runningUnits = status?.running.length ?? 0;
   const left = (
     <div className="flex h-full min-h-0 flex-col gap-5 overflow-hidden p-4">
-      <CellMatrix cells={doc.cells} models={doc.vocab.models} datasets={doc.vocab.datasets} focus={focusCell} onFocus={onFocusCell} />
+      <CellMatrix cells={doc.cells} models={doc.vocab.models} datasets={doc.vocab.datasets} focus={focusCell} onFocus={onFocusCell}
+                  onLocate={mobile ? onLocateCell : undefined} />
       <Tray doc={doc} onPick={(id) => { pick(id); setLeftOpen(false); }} />
     </div>
   );
   const shownMembers = view.nodes.reduce((s, v) => s + v.members.length, 0);
+  const filterCount = filter.models.length + filter.datasets.length + filter.splits.length + filter.kinds.length + filter.machines.length;
 
   return (
     <TooltipProvider delayDuration={250}>
       <div className="flex h-dvh flex-col overflow-hidden">
-        <header className="flex h-12 shrink-0 items-center gap-3 border-b px-4">
-          <Button variant="ghost" size="icon-sm" className="lg:hidden" onClick={() => setLeftOpen((o) => !o)} aria-label="单元总览">
+        <header className={mobile ? "flex h-14 shrink-0 items-center gap-1 border-b px-2" : "flex h-12 shrink-0 items-center gap-3 border-b px-4"}>
+          <Button variant="ghost" size={mobile ? "icon" : "icon-sm"} className={mobile ? "size-11" : "lg:hidden"} onClick={() => setLeftOpen((o) => !o)}
+                  aria-label="单元总览" data-testid="overview-open">
             <LayoutGrid />
           </Button>
-          <Workflow className="size-4 text-primary" />
-          <h1 className="text-[14px] font-semibold">实验数据流</h1>
-          <span className="hidden font-mono text-[11px] text-muted-foreground sm:inline" data-testid="snapshot-time">
+          {!mobile && <Workflow className="size-4 text-primary" />}
+          <h1 className={mobile ? "sr-only" : "text-[14px] font-semibold"}>实验数据流</h1>
+          {projects.length > 1 ? (
+            <select className={mobile ? "h-11 min-w-0 max-w-[40vw] rounded-md border bg-background px-1.5 text-[13px]" : "h-8 max-w-[180px] rounded-md border bg-background px-1.5 text-[12px]"} value={project?.id ?? ""}
+                    aria-label="项目" data-testid="project-switch" onChange={(e) => switchProject(e.target.value)}>
+              {projects.map((p) => <option key={p.id} value={p.id}>{p.name || p.id}</option>)}
+            </select>
+          ) : project?.name ? <span className={mobile ? "min-w-0 truncate text-[13px] font-medium" : "truncate text-[12px] text-muted-foreground"} data-testid="project-name">{project.name}</span> : null}
+          <span className={mobile ? "hidden" : "hidden font-mono text-[11px] text-muted-foreground sm:inline"} data-testid="snapshot-time">
             快照 {exportMeta.generated ? exportMeta.generated.replace("T", " ").slice(0, 16) : "–"} · {doc.experiments?.length ?? 0} 个实验 · {doc.nodes.length} 个数据节点
           </span>
-          <div className="ml-auto flex items-center gap-2">
+          <div className={mobile ? "ml-auto flex shrink-0 items-center gap-0.5" : "ml-auto flex items-center gap-2"}>
             {runningUnits > 0 && (
               <span className="hidden items-center gap-1 text-[11.5px] sm:flex" style={{ color: "var(--st-running)" }} data-testid="running">
                 <LoaderCircle className="size-3.5 animate-spin" />{runningUnits} 个任务在跑
               </span>
             )}
-            <Button variant="outline" size="sm" className="h-8 gap-2 text-[12px] font-normal text-muted-foreground" onClick={() => setSearchOpen(true)} data-testid="search">
-              <Search />搜索<Kbd className="hidden sm:inline-flex">Ctrl K</Kbd>
-            </Button>
-            <Button variant="ghost" size="icon-sm" onClick={toggleTheme} aria-label={theme === "dark" ? "浅色" : "深色"} data-testid="theme">
+            {(status?.services?.length ?? 0) > 0 && (
+              <span className="hidden text-[11px] text-muted-foreground md:inline" data-testid="services"
+                    title={status!.services!.map((s) => s.unit).join("\n")}>
+                服务正常 · {status!.services!.length}
+              </span>
+            )}
+            {mobile ? (
+              <>
+                <Button variant="ghost" size="icon" className="size-11" onClick={() => setSearchOpen(true)} aria-label="搜索" data-testid="search"><Search /></Button>
+                <Button variant="outline" className="h-11 gap-1.5 px-3 text-[13px]" onClick={() => setFilterOpen(true)} data-testid="filter-open">
+                  <SlidersHorizontal />筛选{filterCount ? ` · ${filterCount}` : ""}
+                </Button>
+              </>
+            ) : (
+              <Button variant="outline" size="sm" className="h-8 gap-2 text-[12px] font-normal text-muted-foreground" onClick={() => setSearchOpen(true)} data-testid="search">
+                <Search />搜索<Kbd className="hidden sm:inline-flex">Ctrl K</Kbd>
+              </Button>
+            )}
+            <Button variant="ghost" size={mobile ? "icon" : "icon-sm"} className={mobile ? "size-11" : undefined} onClick={toggleTheme} aria-label={theme === "dark" ? "浅色" : "深色"} data-testid="theme">
               {theme === "dark" ? <Sun /> : <Moon />}
             </Button>
           </div>
         </header>
-        <FilterBar filter={filter} setFilter={setFilter} scope={scope} setScope={setScope} showReports={showReports} setShowReports={setShowReports}
-                   options={options} theme={theme} shown={view.nodes.length} members={shownMembers} total={doc.experiments?.length ?? 0} />
+        {mobile ? (
+          <BottomSheet open={filterOpen} onClose={() => setFilterOpen(false)} label="筛选" testid="filter-sheet" modal>
+            <FilterBar layout="sheet" filter={filter} setFilter={setFilter} scope={scope} setScope={setScope} showReports={showReports} setShowReports={setShowReports}
+                       options={options} theme={theme} shown={view.nodes.length} members={shownMembers} total={doc.experiments?.length ?? 0} />
+          </BottomSheet>
+        ) : (
+          <FilterBar filter={filter} setFilter={setFilter} scope={scope} setScope={setScope} showReports={showReports} setShowReports={setShowReports}
+                     options={options} theme={theme} shown={view.nodes.length} members={shownMembers} total={doc.experiments?.length ?? 0} />
+        )}
         <div className="relative flex min-h-0 flex-1">
-          <aside className="hidden w-[300px] shrink-0 border-r lg:block">{left}</aside>
+          {!mobile && <aside className="hidden w-[300px] shrink-0 border-r lg:block">{left}</aside>}
+          {mobile && (
+            <BottomSheet open={leftOpen} onClose={() => setLeftOpen(false)} label="单元总览" testid="overview-sheet" modal>
+              {left}
+            </BottomSheet>
+          )}
           <AnimatePresence>
-            {leftOpen && (
+            {leftOpen && !mobile && (
               <motion.aside key="left" initial={{ x: -320 }} animate={{ x: 0 }} exit={{ x: -320 }} transition={{ type: "spring", damping: 30, stiffness: 300 }}
                             className="absolute inset-y-0 left-0 z-20 w-[300px] border-r bg-background shadow-lg lg:hidden">
                 {left}
@@ -296,12 +382,19 @@ export function App() {
           </AnimatePresence>
           <main className="relative min-w-0 flex-1">
             <MemoCanvas view={view} placement={placement} layingOut={layingOut} theme={theme} models={models} datasets={datasets}
-                        focusNode={focusNode} onSelect={onSelect} onSelectEdge={onSelectEdge} onToggle={onToggle} />
+                        focusNode={focusNode} onSelect={onSelect} onSelectEdge={onSelectEdge} onToggle={onToggle} mobile={mobile} />
           </main>
           <SideHost doc={doc} view={view} theme={theme} models={models} datasets={datasets} expanded={expanded}
-                    onSelect={onSelect} onToggle={onToggle} />
+                    onSelect={onSelect} onToggle={onToggle} mobile={mobile} />
         </div>
-        <footer className="h-[108px] shrink-0 border-t">
+        {mobile && (
+          <button type="button" className="flex h-11 shrink-0 items-center gap-2 border-t px-4 text-left text-[12px] text-muted-foreground"
+                  onClick={() => setTimelineOpen((o) => !o)} aria-expanded={timelineOpen} data-testid="timeline-toggle">
+            <ChevronUp className={timelineOpen ? "size-4 rotate-180 transition-transform" : "size-4 transition-transform"} />
+            时间轴{range ? ` · ${range[0].slice(0, 10)} → ${range[1].slice(0, 10)}` : ""}
+          </button>
+        )}
+        <footer className={mobile ? (timelineOpen ? "h-[108px] shrink-0" : "hidden") : "h-[108px] shrink-0 border-t"}>
           <Timeline events={doc.events} range={range} before={focus?.before ?? 0} theme={theme} brush={filter.since && filter.until ? [filter.since, filter.until] : null}
                     cursor={cursor} playing={playing}
                     onBrush={(b) => { setCursor(null); setFilter((f) => ({ ...f, since: b?.[0] ?? null, until: b?.[1] ?? null })); }}
