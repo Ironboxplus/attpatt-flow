@@ -373,7 +373,8 @@ class Scanner:
                       created=log_iso(timing.get("start"), self.tz) or iso(first_t),
                       updated=iso(self.mtime(census)) or iso(last_t), status=status, metrics=metrics, issues=issues,
                       group=M.h(["answers", _base(_parent(run_rel)), model, dataset, split, base]),
-                      setting=S.answers_fields(abs_dir, self.tree.root, arms, f"{rel}/arms.txt", self.model_table))
+                      setting=S.answers_fields(abs_dir, self.tree.root, arms, f"{rel}/arms.txt", self.model_table,
+                                                parse_arms=self.ad.parse_arms))
         self.g.add_node(node)
         unit = f"attpatt-{st.get('decode') or 'sample'}-{model}-{suite}" + ("" if tag == "plain" else f"-{tag}")
         self.g.add_arrow(M.Arrow(id=aid, type="generate", inputs=[q], outputs=[nid], params=params,
@@ -707,7 +708,8 @@ class Scanner:
                                    status=status, metrics={"routed_pairs": pairs} if pairs is not None else {},
                                    issues=issues, group=M.h(["routed", model, dataset, prefix]),
                                    setting=S.answers_fields(self.tree.abs(rel), self.tree.root, arms, f"{rel}/arms.txt",
-                                                            self.model_table, (self.tree.abs(run_rel),))))
+                                                            self.model_table, (self.tree.abs(run_rel),),
+                                                            parse_arms=self.ad.parse_arms)))
             self.g.add_arrow(M.Arrow(id=aid, type="generate_routed", inputs=inputs, outputs=[nid], params={"dir": rel},
                                      script="routed test run", edge_source="convention",
                                      status="running" if status == "running" else "ok"))
@@ -807,10 +809,9 @@ class Scanner:
             aid = M.arrow_id("generate", [q], {"dir": key}, part)
             nid = M.output_id(aid, "answers")
             first_t, last_t, size = self.span(parent)
-            arms_rel = f"{parent}/arms.txt"
-            arms_txt = _read_text(self.tree.abs(arms_rel)) if arms_rel in self.tree.files else ""
-            setting = S.answers_fields(self.tree.abs(rels[0]), self.tree.root,
-                                       self.ad.parse_arms(arms_txt) if arms_txt else {}, arms_rel, self.model_table)
+            # arms: the arms file up the tree (arms_shard<k>.txt / arms.txt), kept to the arms each shard ran
+            setting = S.answers_fields(self.tree.abs(rels[0]), self.tree.root, {}, None, self.model_table,
+                                       parse_arms=self.ad.parse_arms, shard_dirs=tuple(self.tree.abs(r) for r in rels))
             self.g.add_node(M.Node(id=nid, kind="answers", label=key, partition=part, machine=self.machine,
                                    paths=list(rels), created=iso(first_t), updated=iso(last_t), status="legacy",
                                    metrics={"shards": len(rels)}, issues=["LightEval shard layout: details only, no census"],
@@ -923,7 +924,9 @@ class Scanner:
             self.g.add_node(M.Node(id=nid, kind=kind, label=d, partition=M.partition(model, dataset, split or (
                 "test" if self.ad.is_test_name(d) else "train"), [seed] if seed is not None else []),
                 machine=self.machine, paths=[d], size=size, created=iso(first_t), updated=iso(last_t), status="legacy",
-                metrics={"files": len(names)}, issues=[why], group=M.h([kind, d.split("/")[0], model, dataset])))
+                metrics={"files": len(names)}, issues=[why], group=M.h([kind, d.split("/")[0], model, dataset]),
+                setting=S.answers_fields(self.tree.abs(d), self.tree.root, {}, None, self.model_table,
+                                         parse_arms=self.ad.parse_arms) if kind == "answers" else {}))
             self.g.add_event(iso(last_t), "node", nid, d)
             self.claim(d)
 

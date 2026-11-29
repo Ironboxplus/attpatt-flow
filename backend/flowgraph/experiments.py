@@ -463,7 +463,12 @@ def group(g: M.Graph, cfg: dict) -> dict:
         signed = key.startswith("sig:")
         if not signed and kind in SG.SIGNED_KINDS:
             miss = sorted({f for m in members for f in signer.missing.get(m.id, [])})
-            issues.append("设置未读到：缺 " + "、".join(SG.FIELD_LABEL.get(f, f) + f"（{f}）" for f in miss))
+            text = "设置未读到：缺 " + "、".join(SG.FIELD_LABEL.get(f, f) + f"（{f}）" for f in miss)
+            why = collections.Counter(w for m in members for w in dict.fromkeys(
+                (m.setting.get(f) or {}).get("why") for f in signer.missing.get(m.id, [])) if w)
+            if why:
+                text += "；原因：" + "；".join(w + (f"（{k} 个成员）" if k > 1 else "") for w, k in why.most_common(4))
+            issues.append(text)
         live = [m for m in members if m.id not in marks]
         mi = collections.Counter(x for m in members for x in m.issues)
         for text, k in mi.most_common(20):

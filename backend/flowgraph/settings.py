@@ -11,6 +11,10 @@ one experiment.
             sampling    "model" when the sampling parameters equal the model's own generation_config.json (the
                         numbers then differ between models and are not part of the setting), else the explicit values
             max_new_tokens, template (system prompt, chat-template override, special tokens): the same results json
+                        (max_new_tokens unset there = the tasks' generation_size, as LightEval generates)
+            old layouts (shard_fields): arms from arms_shard<k>.txt / arms.txt up the tree to the run root, kept to
+                        the arms the shard ran (its log's COMMAND line, else results / details task names); the other
+                        fields from the COMMAND line when the shard has no results json; unread fields carry "why"
   prefill   actions     rescore parquet, column action: "own" (each answer under its own strategy) or the action kinds
             answer_tokens   the largest n_out of the rescore rows (the first N answer tokens)
             prompt_stats    whether the prompt-token columns (p_lp ...) are there
@@ -129,31 +133,25 @@ def _same(a: dict, b: dict) -> bool:
     return all(b.get(k) is not None and float(a[k]) == float(b[k]) for k in a)
 
 
-def answers_fields(abs_dir: str, root: str, arm_specs: dict | None, arms_src: str | None,
-                   model_table: dict | None = None, also: tuple[str, ...] = ()) -> dict:
-    """also = other directories to look for the results json in (the run directory of a table under it)"""
-    out = {"arms": field(arms_value(arm_specs or {}), arms_src if arm_specs else None)}
-    res = find_results(abs_dir)
-    for d in also:
-        res = res or find_results(d)
-    if res is None:
-        for k in ("decode", "sampling", "max_new_tokens", "template"):
-            out[k] = field(None, None)
-        return out
-    src = _rel(res, root)
-    try:
-        with open(res, encoding="utf-8") as f:
-            cg = json.load(f)["config_general"]
-        mc = cg.get("model_config") or {}
-    except (OSError, ValueError, KeyError):
-        for k in ("decode", "sampling", "max_new_tokens", "template"):
-            out[k] = field(None, src)
-        return out
-    gp = mc.get("generation_parameters") or {}
+GEN_FIELDS = ("decode", "sampling", "max_new_tokens", "template")
+# LightEval model-argument defaults (ModelConfig.system_prompt, VLLMModelConfig.add_special_tokens /
+# override_chat_template): what a launch command that leaves them out ran with
+LE_DEFAULTS = {"system_prompt": None, "override_chat_template": None, "add_special_tokens": True}
+SHARD_NAME = re.compile(r"^(.+?)__(.+?)__shard(\d+)of(\d+)__s(\d+)$")      # a LightEval shard (directory / log)
+_TASK = re.compile(r"[\w.-]+__([\w.-]+)\|\d+")                               # <suite>__<arm>|<fewshot>
+_DETAILS_TASK = re.compile(r"^details_([\w.-]+__[\w.-]+\|\d+)_")
+_GEN_PARAMS = re.compile(r"generation_parameters=\{([^}]*)\}")
+_MODEL_ARG = re.compile(r"(?:^|[\s,])(model_name|system_prompt|override_chat_template|add_special_tokens)=([^,\s]+)")
+_SKIP_DIRS = {"cache", "details", "results", "prefill", "parts", "logs"}
+
+
+def _gen_fields(mname: str | None, gp: dict, mc: dict, src: str, model_table: dict | None,
+                tpl_src: str | None = None) -> dict:
+    """decode / sampling / max_new_tokens / template from LightEval's generation parameters and model config"""
+    out = {}
     samp = {k: gp.get(k) for k in SAMPLING_KEYS if gp.get(k) is not None}
     temp = gp.get("temperature")
     out["decode"] = field("greedy" if temp in (0, 0.0) else "sample", src)
-    mname = cg.get("model_name") or mc.get("model_name")
     gc = _model_generation_config(mname)
     table = (model_table or {}).get(str(mname or "").rstrip("/"))
     if table and not table.get("src"):
@@ -185,7 +183,287 @@ def answers_fields(abs_dir: str, root: str, arm_specs: dict | None, arms_src: st
         out["max_new_tokens"] = field(mnt, src)
     out["template"] = field({"system_prompt": mc.get("system_prompt"),
                              "chat_template": "override" if mc.get("override_chat_template") else "model",
-                             "add_special_tokens": mc.get("add_special_tokens")}, src)
+                             "add_special_tokens": mc.get("add_special_tokens")}, tpl_src or src)
+    return out
+
+
+def _task_generation_size(d: dict) -> int | None:
+    """the tasks' generation_size when they all agree: LightEval generates max_new_tokens or, when that is unset,
+    the task's generation_size (vllm_model greedy_until)"""
+    sizes = {t.get("generation_size") for t in (d.get("config_tasks") or {}).values() if isinstance(t, dict)}
+    return sizes.pop() if len(sizes) == 1 and None not in sizes else None
+
+
+def results_gen_fields(res: str, root: str, model_table: dict | None = None) -> dict:
+    src = _rel(res, root)
+    try:
+        with open(res, encoding="utf-8") as f:
+            d = json.load(f)
+        cg = d["config_general"]
+        mc = cg.get("model_config") or {}
+    except (OSError, ValueError, KeyError, TypeError):
+        return {k: field(None, src) for k in GEN_FIELDS}
+    gp = dict(mc.get("generation_parameters") or {})
+    by_task = gp.get("max_new_tokens") is None and _task_generation_size(d) is not None
+    if by_task:
+        gp["max_new_tokens"] = _task_generation_size(d)
+    out = _gen_fields(cg.get("model_name") or mc.get("model_name"), gp, mc, src, model_table)
+    if by_task:
+        out["max_new_tokens"]["from"] += " (max_new_tokens unset: the tasks' generation_size)"
+    return out
+
+
+def _ls(d: str) -> list[str]:
+    try:
+        return sorted(os.listdir(d))
+    except OSError:
+        return []
+
+
+def _upward(start: str, stop: str):
+    """start, then each parent up to and including stop (the run root); only start when it is not under stop"""
+    d, stop = os.path.abspath(start), os.path.abspath(stop)
+    while True:
+        yield d
+        if d == stop or not d.startswith(stop + os.sep):
+            return
+        d = os.path.dirname(d)
+
+
+def shards_of(dirs, depth: int = 3) -> dict:
+    """the LightEval shards of a run: {shard name: {"dir": shard dir or None, "log": shard log or None}}, from shard
+    directories at or below each directory and shard-named logs in the logs/ directories met on the way (a shard
+    whose directory is gone keeps its launch log)"""
+    found: dict = {}
+
+    def walk(d: str, k: int) -> None:
+        b = os.path.basename(d.rstrip(os.sep))
+        if SHARD_NAME.match(b):
+            found.setdefault(b, {"dir": None, "log": None})["dir"] = d
+            return
+        if k < 0:
+            return
+        for n in _ls(d):
+            p = os.path.join(d, n)
+            if n == "logs":
+                for f in _ls(p):
+                    if f.endswith(".log") and SHARD_NAME.match(f[:-4]):
+                        found.setdefault(f[:-4], {"dir": None, "log": None})["log"] = os.path.join(p, f)
+            elif n not in _SKIP_DIRS and os.path.isdir(p):
+                walk(p, k - 1)
+
+    for d in dirs:
+        walk(os.path.abspath(d), depth)
+    return found
+
+
+def launch_line(log: str | None, limit: int = 400) -> tuple[int, str] | None:
+    """(line number, text) of the launcher's "COMMAND:" line in a shard log"""
+    if not log:
+        return None
+    try:
+        with open(log, encoding="utf-8", errors="replace") as f:
+            for i, line in enumerate(f, 1):
+                if line.startswith("COMMAND:"):
+                    return i, line.strip()
+                if i >= limit:
+                    break
+    except OSError:
+        pass
+    return None
+
+
+def _scalar(v: str):
+    v = v.strip().strip("'\"")
+    low = v.lower()
+    if low in ("null", "none", ""):
+        return None
+    if low in ("true", "false"):
+        return low == "true"
+    try:
+        return int(v)
+    except ValueError:
+        try:
+            return float(v)
+        except ValueError:
+            return v
+
+
+def parse_command(text: str) -> dict:
+    """a LightEval launch command: model arguments, generation parameters and the tasks (arm names) it ran"""
+    args = {}
+    for m in _MODEL_ARG.finditer(_GEN_PARAMS.sub("", text)):
+        args.setdefault(m.group(1), _scalar(m.group(2)))
+    gp = {}
+    g = _GEN_PARAMS.search(text)
+    if g:
+        for item in g.group(1).split(","):
+            kv = re.split(r"[:=]", item, maxsplit=1)
+            if len(kv) == 2 and kv[0].strip():
+                gp[kv[0].strip()] = _scalar(kv[1])
+    return {"args": args, "gen": gp, "arms": sorted({m.group(1) for m in _TASK.finditer(text)})}
+
+
+def _results_of(shard_dir: str | None) -> str | None:
+    if not shard_dir:
+        return None
+    hits = sorted(glob.glob(os.path.join(shard_dir, "results", "**", "results_*.json"), recursive=True))
+    return hits[0] if hits else None
+
+
+def _arms_in_results(res: str | None) -> list[str]:
+    try:
+        with open(res, encoding="utf-8") as f:
+            d = json.load(f)
+    except (OSError, ValueError, TypeError):
+        return []
+    names = list(d.get("config_tasks") or {}) + list(d.get("results") or {})
+    return sorted({m.group(1) for n in names for m in [_TASK.fullmatch(n)] if m})
+
+
+def _arms_in_details(shard_dir: str | None) -> list[str]:
+    if not shard_dir:
+        return []
+    names = glob.glob(os.path.join(shard_dir, "details", "**", "details_*.parquet"), recursive=True)
+    return sorted({t.group(1) for n in names for m in [_DETAILS_TASK.match(os.path.basename(n))] if m
+                   for t in [_TASK.fullmatch(m.group(1))] if t})
+
+
+def _arm_items(text: str) -> list[tuple[str, str]]:
+    return [(k.strip(), v) for item in text.strip().split(";") if "=" in item for k, v in [item.split("=", 1)]]
+
+
+def unread_reason(abs_dir: str, has_shards: bool) -> str:
+    """why a run's settings cannot be read, from what is in its directory"""
+    if has_shards:
+        return "没跑完或日志不在：分片目录里没有 results json，也没有带 COMMAND 行的启动日志"
+    names = set(_ls(abs_dir))
+    if not names:
+        return "目录是空的"
+    if names <= {"arms.txt", "nshards.txt", "gen", "assign.json", "dispatch_env.txt"}:
+        return "没启动或 dry run：只有计划文件（arms.txt / nshards.txt），没有分片"
+    if any(n.startswith("census") for n in names) and not any(n in names for n in ("arms.txt", "gen")):
+        return "收编来的结果表：只有 census 表，没有 LightEval 运行文件"
+    return "目录里没有 LightEval 运行文件（分片目录、results json 或带 COMMAND 行的启动日志）"
+
+
+def shard_fields(dirs, root: str, parse_arms, model_table: dict | None = None,
+                 want: tuple[str, ...] = ("arms",) + GEN_FIELDS, max_shards: int = 64) -> dict:
+    """the setting of a run read from its LightEval shards (old layouts: the arms file up the tree, the launch log).
+
+    arms: per shard, arms_shard<k>.txt or arms.txt in the shard's directory, then each parent up to the run root;
+    kept are the arms that shard ran (the tasks of its log's COMMAND line, else the task names of its results json,
+    else of its details files); the union over the shards.  The other fields: the shard's results json, else its
+    COMMAND line.  A field the shards disagree on is not read.  Unread fields carry "why"."""
+    dirs = [os.path.abspath(d) for d in dirs]
+    first = _rel(dirs[0], root).split("/")[0]
+    stop = os.path.join(os.path.abspath(root), first)
+    shards = sorted(shards_of(dirs).items())[:max_shards]
+    out: dict = {}
+    arm_rows, gen_rows = [], []
+    for name, info in shards:
+        k = SHARD_NAME.match(name).group(3)
+        sdir, log = info["dir"], info["log"]
+        base = os.path.dirname(sdir) if sdir else os.path.dirname(os.path.dirname(log))
+        if log is None:
+            log = next((p for d in _upward(base, stop) for p in [os.path.join(d, "logs", name + ".log")]
+                        if os.path.isfile(p)), None)
+        cmd = launch_line(log)
+        parsed = parse_command(cmd[1]) if cmd else None
+        res = _results_of(sdir)
+        if "arms" in want:
+            ran, ran_src = None, None
+            if parsed and parsed["arms"]:
+                ran, ran_src = parsed["arms"], f"{_rel(log, root)}:{cmd[0]} (COMMAND)"
+            if ran is None and res:
+                ran = _arms_in_results(res) or None
+                ran_src = f"task names in {_rel(res, root)}" if ran else None
+            if ran is None:
+                ran = _arms_in_details(sdir) or None
+                ran_src = "details file names" if ran else None
+            afile = next((p for d in _upward(base, stop) for c in (f"arms_shard{k}.txt", "arms.txt")
+                          for p in [os.path.join(d, c)] if os.path.isfile(p)), None)
+            arm_rows.append((afile, ran, ran_src))
+        if any(f in want for f in GEN_FIELDS):
+            if res:
+                gen_rows.append(results_gen_fields(res, root, model_table))
+            elif parsed:
+                src = f"{_rel(log, root)}:{cmd[0]} (COMMAND)"
+                mc = dict(LE_DEFAULTS, **{a: parsed["args"][a] for a in LE_DEFAULTS if a in parsed["args"]})
+                unset = [a for a in LE_DEFAULTS if a not in parsed["args"]]
+                gen_rows.append(_gen_fields(parsed["args"].get("model_name"), parsed["gen"], mc, src, model_table,
+                                            src + (" + LightEval defaults for " + ", ".join(unset) if unset else "")))
+    reason = None if shards else unread_reason(dirs[0], False)
+    if "arms" in want:
+        out["arms"] = _merge_arms(arm_rows, root, parse_arms, reason)
+    for f in GEN_FIELDS:
+        if f not in want:
+            continue
+        vals = [r[f] for r in gen_rows if r[f]["value"] is not None]
+        if not gen_rows:
+            out[f] = dict(field(None, None), why=reason or unread_reason(dirs[0], True))
+        elif not vals:
+            out[f] = dict(field(None, gen_rows[0][f]["from"]), why="results json / COMMAND 行里没有这一项")
+        elif any(v["value"] != vals[0]["value"] for v in vals):
+            out[f] = dict(field(None, vals[0]["from"]), why="各分片不一致")
+        else:
+            more = f" (+{len(vals) - 1} shards, same)" if len(vals) > 1 else ""
+            out[f] = field(vals[0]["value"], vals[0]["from"] + more)
+    return out
+
+
+def _merge_arms(rows: list, root: str, parse_arms, reason: str | None) -> dict:
+    if not rows:
+        return dict(field(None, None), why=reason or "没有分片")
+    if any(a is None for a, _r, _s in rows):
+        return dict(field(None, None), why="从分片目录逐级向上到运行根都没有 arms 文件（arms_shard<k>.txt / arms.txt）")
+    specs: dict = {}
+    for afile, ran, _s in rows:
+        try:
+            with open(afile, encoding="utf-8", errors="replace") as f:
+                items = _arm_items(f.read())
+        except OSError:
+            return dict(field(None, _rel(afile, root)), why="arms 文件读不了")
+        keys = {k for k, _v in items}
+        if ran is not None and set(ran) - keys:
+            return dict(field(None, _rel(afile, root)),
+                        why="arms 文件里没有这些实际跑了的臂：" + "、".join(sorted(set(ran) - keys)))
+        kept = [(k, v) for k, v in items if ran is None or k in ran]
+        for k, v in kept:
+            if specs.get(k, v) != v:
+                return dict(field(None, _rel(afile, root)), why=f"各分片的 arms 文件对 {k} 的定义不一致")
+            specs[k] = v
+    afile, ran, ran_src = rows[0]
+    src = _rel(afile, root) + (f" filtered by {ran_src}" if ran_src else " (no record of the arms that ran)")
+    files = {a for a, _r, _s in rows}
+    if len(rows) > 1:
+        src += f" (+{len(rows) - 1} shards, {len(files)} arms file{'s' if len(files) > 1 else ''})"
+    parsed = parse_arms(";".join(f"{k}={v}" for k, v in specs.items()))
+    return field(arms_value(parsed), src)
+
+
+def answers_fields(abs_dir: str, root: str, arm_specs: dict | None, arms_src: str | None,
+                   model_table: dict | None = None, also: tuple[str, ...] = (), parse_arms=None,
+                   shard_dirs: tuple[str, ...] = ()) -> dict:
+    """also = other directories to look for the results json in (the run directory of a table under it);
+    parse_arms given = fields still unread are read from the run's shards (shard_fields: old layouts), over
+    shard_dirs (default the directory itself)"""
+    out = {"arms": field(arms_value(arm_specs or {}), arms_src if arm_specs else None)}
+    res = find_results(abs_dir)
+    for d in also:
+        res = res or find_results(d)
+    if res is None:
+        out.update({k: field(None, None) for k in GEN_FIELDS})
+    else:
+        out.update(results_gen_fields(res, root, model_table))
+    want = tuple(k for k in ("arms",) + GEN_FIELDS if out[k]["value"] is None)
+    if parse_arms is not None and want:
+        more = shard_fields(shard_dirs or (abs_dir,), root, parse_arms, model_table, want)
+        for k in want:
+            if more[k]["value"] is not None:
+                out[k] = more[k]
+            else:
+                out[k] = dict(out[k], why=more[k].get("why"))
     return out
 
 
