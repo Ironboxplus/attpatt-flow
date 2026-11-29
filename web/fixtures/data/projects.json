@@ -1,0 +1,12 @@
+[
+ {
+  "id": "demo",
+  "name": "Demo project",
+  "path": "demo"
+ },
+ {
+  "id": "demo_b",
+  "name": "Demo project B",
+  "path": "demo_b"
+ }
+]

@@ -1,0 +1,40 @@
+{
+ "bytes": 201996,
+ "counts": {
+  "arrows": 126,
+  "by_edge_source": {
+   "structural": 126
+  },
+  "by_kind": {
+   "answers": 63,
+   "prefill": 54,
+   "probe": 20,
+   "read": 30,
+   "report": 3,
+   "router": 12,
+   "routing": 30,
+   "unclassified": 10
+  },
+  "by_status": {
+   "ok": 219,
+   "partial": 2,
+   "running": 1
+  },
+  "events": 0,
+  "nodes": 222,
+  "unclassified": 10
+ },
+ "experiment_cards": null,
+ "experiments": 47,
+ "generated": "2026-11-29T20:22:22Z",
+ "graph_meta": {},
+ "project": {
+  "id": "demo_b",
+  "name": "Demo project B"
+ },
+ "sharded": false,
+ "shards": [],
+ "sources": {
+  "fixture": "make_fixture.py --big"
+ }
+}
