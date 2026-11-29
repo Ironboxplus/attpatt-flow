@@ -228,6 +228,9 @@ def make_big(dest: str, pipelines: int = 32, seed: int = 11, explore: int = 220,
     cfg = dict(CFG, project={"id": project[0], "name": project[1]})
     pdir = projects.snapshot_dir(dest, cfg)
     meta = export.write(g, cfg, pdir, sources={"fixture": "make_fixture.py --big"})
+    meta["generated"] = "2026-01-10T00:00:00Z"                 # reproducible (the committed fixture's second project)
+    with open(os.path.join(pdir, "meta.json"), "w", encoding="utf-8", newline="\n") as f:
+        f.write(json.dumps(meta, ensure_ascii=False, indent=1, sort_keys=True))
     with open(os.path.join(pdir, "status.json"), "w", encoding="utf-8", newline="\n") as f:
         json.dump({"time": "2026-01-10T00:00:00Z", "running": [], "services": [], "cards": []}, f)
     projects.register(dest, cfg)
