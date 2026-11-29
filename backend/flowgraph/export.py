@@ -6,6 +6,7 @@ import datetime
 import json
 import os
 
+from . import experiments as X
 from . import model as M
 
 MAX_BYTES = 5 * 2 ** 20
@@ -78,6 +79,8 @@ def document(g: M.Graph, cfg: dict) -> dict:
     d["vocab"] = {"models": list((cfg.get("cells") or {}).get("models") or []),
                   "datasets": list((cfg.get("cells") or {}).get("datasets") or []),
                   "kinds": list(M.NODE_KINDS), "arrow_types": list(M.ARROW_TYPES), "statuses": list(M.STATUSES)}
+    ex = _clean(X.group(g, cfg))
+    d["experiments"], d["experiment_edges"] = ex["experiments"], ex["edges"]
     d["sharded"] = False
     return d
 
@@ -117,15 +120,33 @@ def validate(d: dict, extra_ids: set | None = None) -> list[str]:
     for e in d["events"]:
         if not {"time", "kind", "ref"} <= set(e):
             errs.append(f"event without time / kind / ref: {e}")
+    seen: set = set()
+    exp_ids = set()
+    for x in d.get("experiments") or []:
+        exp_ids.add(x.get("id"))
+        for m in x.get("members") or []:
+            if m in seen:
+                errs.append(f"node {m} in two experiments")
+            seen.add(m)
+            if m not in ids:
+                errs.append(f"experiment {x.get('id')}: missing node {m}")
+    for x in d.get("experiment_edges") or []:
+        if x.get("source") not in exp_ids or x.get("target") not in exp_ids:
+            errs.append(f"experiment edge {x.get('id')}: missing experiment")
     return errs
 
 
-def write(g: M.Graph, cfg: dict, out_dir: str, sources: dict | None = None, max_bytes: int = MAX_BYTES) -> dict:
+def write(g: M.Graph, cfg: dict, out_dir: str, sources: dict | None = None, max_bytes: int = MAX_BYTES,
+          cards_dir: str | None = None) -> dict:
     os.makedirs(out_dir, exist_ok=True)
     d = document(g, cfg)
     errs = validate(d)
     if errs:
         raise ValueError("export does not validate: " + "; ".join(errs[:5]))
+    exp_cards = None
+    if cards_dir and os.path.isdir(cards_dir):
+        from . import datacard
+        exp_cards = datacard.experiment_cards(d, cards_dir)
     text = _dump(d)
     shards = []
     for old in os.listdir(out_dir):                   # shards of an earlier export must not outlive it
@@ -166,7 +187,8 @@ def write(g: M.Graph, cfg: dict, out_dir: str, sources: dict | None = None, max_
     os.replace(os.path.join(out_dir, "graph.json.tmp"), os.path.join(out_dir, "graph.json"))
     meta = {"generated": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "sources": sources or {}, "counts": full_counts, "sharded": bool(shards), "shards": shards,
-            "bytes": len(text.encode()), "graph_meta": g.meta}
+            "bytes": len(text.encode()), "graph_meta": g.meta, "experiment_cards": exp_cards,
+            "experiments": len(d.get("experiments") or [])}
     with open(os.path.join(out_dir, "meta.json"), "w", encoding="utf-8") as f:
         f.write(json.dumps(_clean(meta), ensure_ascii=False, indent=1, sort_keys=True, default=str))
     return meta

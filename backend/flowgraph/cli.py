@@ -2,11 +2,14 @@
 
   inventory --source out|local --root DIR [--config C] --out INV.json [--count-rows]
   build --inputs INV.json ... [--journal J.md ...] [--config C] --catalog CAT.sqlite
-  export OUT_DIR --catalog CAT.sqlite [--config C] [--max-bytes N]
-  serve --data DIR [--host H] [--port P]
+  export OUT_DIR --catalog CAT.sqlite [--config C] [--max-bytes N] [--cards DIR]
+  serve --data DIR --host H [--port P] [--static DIR]
+  datacard --inventory INV.json --root OUT --out CARDS [--cache C] [--workers N] [--limit N]   (read-only on OUT)
+  refresh --config C --data DIR          (remote machine: inventory + cards + export; the refresh timer runs it)
+  deploy --artifact web-out.tgz --sha SHA --sha256 HEX [--install-code] ;  deploy --timers ;  deploy --print
   status --out-root DIR --out STATUS.json
   snapshot ROOT --out LISTING.txt ;  snapdiff A.txt B.txt ;  invdiff INV_A.json INV_B.json
-  sync [--status] [--skip-remote] [--config C]      (local machine; needs config.local.yaml)
+  sync [--status] [--skip-remote] [--no-cards] [--deploy] [--config C]   (local machine; needs config.local.yaml)
   plan REQUEST.md --dry-run --root OUT [--config C] [--json PLAN.json] [--count-rows]   (scheduler, read-only)
   prefill-check REQUEST.md --root OUT [--config C] [--json J]                           (read-only)
   submit REQUEST.md --root OUT [--config C] ;  run [--once] [--allow-gpu 0|1] --root OUT [--config C]
@@ -123,10 +126,33 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--catalog", required=True)
     p.add_argument("--config")
     p.add_argument("--max-bytes", type=int, default=export.MAX_BYTES)
+    p.add_argument("--cards", help="cards directory: also write the experiment cards (exp_<id>.json) there")
     p = sub.add_parser("serve")
     p.add_argument("--data", required=True)
-    p.add_argument("--host", default="127.0.0.1")
+    p.add_argument("--host", required=True, help="the one address to listen on (no default: never all interfaces)")
     p.add_argument("--port", type=int, default=8765)
+    p.add_argument("--static", help="static export of the web view (index.html fallback)")
+    p = sub.add_parser("datacard", help="data cards of the nodes of an inventory (read-only on the output tree)")
+    p.add_argument("--inventory", required=True)
+    p.add_argument("--root", required=True, help="output root the inventory was taken of (read-only)")
+    p.add_argument("--out", required=True, help="cards directory")
+    p.add_argument("--cache", help="sqlite cache (path, size, mtime) -> card")
+    p.add_argument("--workers", type=int, default=4)
+    p.add_argument("--timeout", type=float, default=60.0, help="seconds per file")
+    p.add_argument("--limit", type=int, help="only this many nodes, spread over the kinds (trial runs)")
+    p.add_argument("--no-check", action="store_true", help="skip the prefill rows-vs-answers validator")
+    p = sub.add_parser("refresh", help="remote machine: inventory + data cards + export into a data directory")
+    p.add_argument("--config", required=True)
+    p.add_argument("--data", required=True)
+    p.add_argument("--workers", type=int, default=16)
+    p = sub.add_parser("deploy", help="local machine: switch the remote web view to a built static export")
+    p.add_argument("--artifact", help="web-out.tgz from the CI run")
+    p.add_argument("--sha", help="commit the artifact was built from")
+    p.add_argument("--sha256", help="sha256 of the artifact as recorded by the CI run")
+    p.add_argument("--config")
+    p.add_argument("--install-code", action="store_true", help="also install this package into deploy.code")
+    p.add_argument("--timers", action="store_true", help="(re)start the refresh and status timers instead")
+    p.add_argument("--print", action="store_true", help="print the unit / timer commands, run nothing")
     p = sub.add_parser("status", help="with --out-root/--out: output status JSON; else the scheduler's status")
     p.add_argument("--out-root")
     p.add_argument("--out")
@@ -146,6 +172,8 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("sync")
     p.add_argument("--status", action="store_true")
     p.add_argument("--skip-remote", action="store_true")
+    p.add_argument("--no-cards", action="store_true", help="skip the remote data cards")
+    p.add_argument("--deploy", action="store_true", help="also upload the snapshot and the local inputs to deploy.data")
     p.add_argument("--config")
     p.add_argument("--data")
     p = sub.add_parser("plan")
@@ -225,12 +253,26 @@ def main(argv: list[str] | None = None) -> int:
     if a.cmd == "export":
         cfg = config.load(a.config)
         g, _m = catalog.load(a.catalog)
-        meta = export.write(g, cfg, a.out_dir, sources={"catalog": os.path.basename(a.catalog)}, max_bytes=a.max_bytes)
+        meta = export.write(g, cfg, a.out_dir, sources={"catalog": os.path.basename(a.catalog)}, max_bytes=a.max_bytes,
+                            cards_dir=a.cards)
         print(json.dumps(meta["counts"], ensure_ascii=False))
         return 0
+    if a.cmd == "datacard":
+        from . import datacard
+        with open(a.inventory, encoding="utf-8") as f:
+            doc = json.load(f)
+        datacard.run(doc, a.root, a.out, cache=a.cache, workers=a.workers, timeout_s=a.timeout, limit=a.limit,
+                     check_prefill=not a.no_check, log=print)
+        return 0
+    if a.cmd == "refresh":
+        from . import refresh
+        print(json.dumps(refresh.run(config.load(a.config), a.data, workers=a.workers), ensure_ascii=False))
+        return 0
+    if a.cmd == "deploy":
+        return _deploy(a)
     if a.cmd == "serve":
-        srv = serve.make_server(a.data, a.host, a.port)
-        print(f"serving {a.data} on http://{a.host}:{srv.server_address[1]}/api/graph")
+        srv = serve.make_server(a.data, a.host, a.port, static_dir=a.static)
+        print(f"serving {a.data}{' + ' + a.static if a.static else ''} on http://{a.host}:{srv.server_address[1]}/")
         try:
             srv.serve_forever()
         except KeyboardInterrupt:
@@ -254,6 +296,41 @@ def main(argv: list[str] | None = None) -> int:
         if not path:
             print("no config.local.yaml (copy config.example.yaml and fill it in)", file=sys.stderr)
             return 2
-        sync.run(config.load(path), a.data, status_only=a.status, skip_remote=a.skip_remote)
+        sync.run(config.load(path), a.data, status_only=a.status, skip_remote=a.skip_remote, cards=not a.no_cards,
+                 deploy_data=a.deploy)
         return 0
     return 1
+
+
+def _deploy(a) -> int:
+    from . import deploy
+    path = a.config or config.find()
+    if not path:
+        print("no config.local.yaml (deploy needs its deploy: section)", file=sys.stderr)
+        return 2
+    cfg = config.load(path)
+    d = dict(cfg.get("deploy") or {})
+    d.setdefault("url", f"http://{d.get('host')}:{d.get('port')}")
+    try:
+        if a.print:
+            print(deploy.web_unit_command(d))
+            for c in deploy.timer_commands(d):
+                print(c)
+            return 0
+        remote = deploy.SshRemote(d["ssh"])
+        if a.install_code:
+            deploy.install_code(d, remote)
+        if a.timers:
+            for c in deploy.timer_commands(d):
+                remote.run(c)
+            print("timers started")
+            return 0
+        if not (a.artifact and a.sha and a.sha256):
+            print("deploy needs --artifact, --sha and --sha256 (from the CI run)", file=sys.stderr)
+            return 2
+        r = deploy.deploy(a.artifact, a.sha, a.sha256, d, remote)
+        print(json.dumps(r, ensure_ascii=False))
+        return 0
+    except deploy.DeployError as e:
+        print(f"deploy: {e}", file=sys.stderr)
+        return 1

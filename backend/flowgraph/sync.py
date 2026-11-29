@@ -14,6 +14,7 @@ import io
 import json
 import os
 import shlex
+import shutil
 import subprocess
 import tarfile
 import time
@@ -57,20 +58,32 @@ def package_tar(path: str) -> int:
 
 def remote_cfg(cfg: dict) -> dict:
     keep = ("models", "suites", "cells", "machines", "copied_from", "this_machine", "test_names", "display_names",
-            "log_utc_offset_hours", "scheduler")
+            "log_utc_offset_hours", "scheduler", "remote", "deploy")
     return {k: cfg[k] for k in keep if k in cfg}
+
+
+def code_dir(r: dict) -> str:
+    """where this package is installed on the remote machine (remote.code; default work/code)"""
+    return r.get("code") or r["work"] + "/code"
 
 
 def _env(r: dict) -> str:
     t = str(int(r.get("threads", 4)))
-    return " ".join([f"PYTHONPATH={shlex.quote(r['work'] + '/code')}", "PYTHONDONTWRITEBYTECODE=1",
+    return " ".join([f"PYTHONPATH={shlex.quote(code_dir(r))}", "PYTHONDONTWRITEBYTECODE=1",
                      f"ATTPATT_ROOT={shlex.quote(r['attpatt_root'])}", f"OMP_NUM_THREADS={t}",
                      f"OPENBLAS_NUM_THREADS={t}", f"MKL_NUM_THREADS={t}"])
 
 
+def config_path(r: dict) -> str:
+    """the config copy on the remote machine (remote.config_json; default work/config.json)"""
+    return r.get("config_json") or r["work"] + "/config.json"
+
+
 def install(cfg: dict, log=print) -> None:
+    """this package into code_dir(remote) and the config into config_path(remote), each swapped in with mv"""
     r = cfg["remote"]
     host, work, up = r["ssh"], r["work"], r["upload"]
+    code, conf = code_dir(r), config_path(r)
     local_tmp = os.path.join(REPO, ".flowgraph")
     os.makedirs(local_tmp, exist_ok=True)
     tar = os.path.join(local_tmp, "flowgraph_pkg.tgz")
@@ -81,14 +94,13 @@ def install(cfg: dict, log=print) -> None:
     _scp(tar, f"{host}:{up}/flowgraph_pkg.tgz")
     _scp(cj, f"{host}:{up}/flowgraph_config.json")
     q = shlex.quote
-    cmd = (f"set -e; mkdir -p {q(work)}; rm -rf {q(work + '/code.new')}; mkdir -p {q(work + '/code.new')}; "
-           f"tar -xzf {q(up + '/flowgraph_pkg.tgz')} -C {q(work + '/code.new')}; "
-           f"cp {q(up + '/flowgraph_config.json')} {q(work + '/config.json.new')}; "
-           f"mv -f {q(work + '/config.json.new')} {q(work + '/config.json')}; "
-           f"rm -rf {q(work + '/code.old')}; if [ -d {q(work + '/code')} ]; then mv {q(work + '/code')} {q(work + '/code.old')}; fi; "
-           f"mv {q(work + '/code.new')} {q(work + '/code')}; rm -f {q(up + '/flowgraph_pkg.tgz')} {q(up + '/flowgraph_config.json')}")
+    cmd = (f"set -e; mkdir -p {q(work)}; rm -rf {q(code + '.new')}; mkdir -p {q(code + '.new')}; "
+           f"tar -xzf {q(up + '/flowgraph_pkg.tgz')} -C {q(code + '.new')}; "
+           f"cp {q(up + '/flowgraph_config.json')} {q(conf + '.new')}; mv -f {q(conf + '.new')} {q(conf)}; "
+           f"rm -rf {q(code + '.old')}; if [ -d {q(code)} ]; then mv {q(code)} {q(code + '.old')}; fi; "
+           f"mv {q(code + '.new')} {q(code)}; rm -f {q(up + '/flowgraph_pkg.tgz')} {q(up + '/flowgraph_config.json')}")
     _ssh(host, cmd)
-    log(f"installed {n} files under remote work/code")
+    log(f"installed {n} files into the remote code directory")
 
 
 def remote_status(cfg: dict, data_dir: str, log=print) -> None:
@@ -100,7 +112,79 @@ def remote_status(cfg: dict, data_dir: str, log=print) -> None:
     log("status.json refreshed")
 
 
-def run(cfg: dict, data_dir: str | None = None, status_only: bool = False, skip_remote: bool = False, log=print) -> dict:
+def remote_cards(cfg: dict, data_dir: str, log=print) -> None:
+    """data cards of the remote inventory (cached on the remote side), fetched into data_dir/cards"""
+    r = cfg["remote"]
+    q = shlex.quote
+    work = r["work"]
+    t0 = time.time()
+    out = _ssh(r["ssh"], f"cd {q(work)} && {_env(r)} nice -n 19 {q(r['python'])} -m flowgraph datacard "
+                         f"--inventory {q(work + '/inv_out.json')} --root {q(r['out_root'])} --out {q(work + '/cards')} "
+                         f"--cache {q(work + '/cards_cache.sqlite')} --workers {int(r.get('card_workers', 16))} && "
+                         f"tar -czf {q(work + '/cards.tgz.new')} -C {q(work)} cards && "
+                         f"mv -f {q(work + '/cards.tgz.new')} {q(work + '/cards.tgz')}", timeout=7200)
+    log(f"remote cards {time.time() - t0:.0f} s: {out.strip()[-300:]}")
+    local = os.path.join(REPO, ".flowgraph", "cards.tgz")
+    _scp(f"{r['ssh']}:{work}/cards.tgz", local)
+    tmp = os.path.join(data_dir, "cards.new")
+    if os.path.isdir(tmp):
+        shutil.rmtree(tmp)
+    os.makedirs(tmp)
+    with tarfile.open(local, "r:gz") as t:
+        for m in t.getmembers():
+            if m.isfile() and m.name.startswith("cards/") and ".." not in m.name.split("/") and "/" not in m.name[6:]:
+                with t.extractfile(m) as src, open(os.path.join(tmp, m.name[6:]), "wb") as dst:
+                    dst.write(src.read())
+    old = os.path.join(data_dir, "cards")
+    if os.path.isdir(old):
+        shutil.rmtree(old)
+    os.replace(tmp, old)
+
+
+def upload_deploy_data(cfg: dict, data_dir: str, inv_local: dict, journals: list[str], log=print) -> None:
+    """the local inputs (inventory of the local checkout, the journals) for the remote refresh, and the snapshot
+    (graph.json, meta.json, status.json, cards/) into deploy.data, swapped in with mv"""
+    r, d = cfg["remote"], cfg.get("deploy") or {}
+    host, up, work, dst = r["ssh"], r["upload"], r["work"], d["data"]
+    q = shlex.quote
+    tmpdir = os.path.join(REPO, ".flowgraph")
+    inputs = os.path.join(tmpdir, "local_inputs.tgz")
+    with tarfile.open(inputs, "w:gz") as t:
+        data = json.dumps(inv_local, ensure_ascii=False).encode()
+        info = tarfile.TarInfo("local_inputs/inv_local.json")
+        info.size, info.mtime = len(data), int(time.time())
+        t.addfile(info, io.BytesIO(data))
+        for j in journals:
+            if os.path.isfile(j):
+                t.add(j, arcname="local_inputs/journals/" + os.path.basename(j))
+    snap = os.path.join(tmpdir, "snapshot.tgz")
+    with tarfile.open(snap, "w:gz") as t:
+        for name in ("graph.json", "meta.json", "status.json"):
+            p = os.path.join(data_dir, name)
+            if os.path.isfile(p):
+                t.add(p, arcname="data/" + name)
+        for name in sorted(os.listdir(data_dir)):
+            if name.startswith("cell_") and name.endswith(".json"):
+                t.add(os.path.join(data_dir, name), arcname="data/" + name)
+        cards = os.path.join(data_dir, "cards")
+        if os.path.isdir(cards):
+            t.add(cards, arcname="data/cards")
+    _scp(inputs, f"{host}:{up}/local_inputs.tgz")
+    _scp(snap, f"{host}:{up}/snapshot.tgz")
+    _ssh(host, f"set -e; rm -rf {q(up + '/li')} {q(up + '/sn')}; mkdir -p {q(up + '/li')} {q(up + '/sn')}; "
+               f"tar -xzf {q(up + '/local_inputs.tgz')} -C {q(up + '/li')}; "
+               f"tar -xzf {q(up + '/snapshot.tgz')} -C {q(up + '/sn')}; "
+               f"rm -rf {q(work + '/local_inputs.old')}; "
+               f"if [ -d {q(work + '/local_inputs')} ]; then mv {q(work + '/local_inputs')} {q(work + '/local_inputs.old')}; fi; "
+               f"mv {q(up + '/li/local_inputs')} {q(work + '/local_inputs')}; mkdir -p {q(os.path.dirname(dst))}; "
+               f"rm -rf {q(dst + '.old')}; if [ -d {q(dst)} ]; then mv {q(dst)} {q(dst + '.old')}; fi; "
+               f"mv {q(up + '/sn/data')} {q(dst)}; rm -rf {q(up + '/li')} {q(up + '/sn')} "
+               f"{q(up + '/local_inputs.tgz')} {q(up + '/snapshot.tgz')}", timeout=1800)
+    log("snapshot and local inputs uploaded to deploy.data / remote.work/local_inputs")
+
+
+def run(cfg: dict, data_dir: str | None = None, status_only: bool = False, skip_remote: bool = False,
+        cards: bool = True, deploy_data: bool = False, log=print) -> dict:
     data_dir = data_dir or os.path.join(REPO, "web", "public", "data")
     os.makedirs(data_dir, exist_ok=True)
     work = os.path.join(REPO, ".flowgraph")
@@ -116,11 +200,13 @@ def run(cfg: dict, data_dir: str | None = None, status_only: bool = False, skip_
         q = shlex.quote
         t0 = time.time()
         _ssh(r["ssh"], f"cd {q(r['work'])} && {_env(r)} nice -n 19 {q(r['python'])} -m flowgraph inventory "
-                       f"--source out --root {q(r['out_root'])} --config {q(r['work'] + '/config.json')} "
+                       f"--source out --root {q(r['out_root'])} --config {q(config_path(r))} "
                        f"--count-rows --out {q(r['work'] + '/inv_out.json')}", timeout=7200)
         log(f"remote inventory {time.time() - t0:.0f} s")
         _scp(f"{r['ssh']}:{r['work']}/inv_out.json", inv_out)
         remote_status(cfg, data_dir, log)
+        if cards:
+            remote_cards(cfg, data_dir, log)
     loc = cfg.get("local") or {}
     root = loc.get("attpatt_root")
     t0 = time.time()
@@ -132,11 +218,15 @@ def run(cfg: dict, data_dir: str | None = None, status_only: bool = False, skip_
     g, stats = build.build([a, inv_local], cfg, journals)
     catalog.save(os.path.join(work, "catalog.sqlite"), g, meta={"journal": stats["journal"]})
     meta = export.write(g, cfg, data_dir, sources={"remote_out": "remote output tree", "local": "local checkout",
-                                                   "journals": [os.path.basename(j) for j in journals]})
-    log(f"export: {json.dumps(meta['counts'], ensure_ascii=False)}")
+                                                   "journals": [os.path.basename(j) for j in journals]},
+                        cards_dir=os.path.join(data_dir, "cards"))
+    log(f"export: {json.dumps(meta['counts'], ensure_ascii=False)}; experiments {meta.get('experiments')}, "
+        f"experiment cards {meta.get('experiment_cards')}")
     log(f"journal: {json.dumps(stats['journal'], ensure_ascii=False)[:600]}")
     if stats["problems"]:
         log(f"problems: {len(stats['problems'])} (first: {stats['problems'][0]})")
+    if deploy_data:
+        upload_deploy_data(cfg, data_dir, inv_local, journals, log)
     return {"meta": meta, "stats": stats}
 
 
