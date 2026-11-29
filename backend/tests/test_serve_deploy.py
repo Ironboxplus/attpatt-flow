@@ -159,5 +159,10 @@ def test_unit_and_timer_commands_have_no_dollar_and_bind_the_given_host():
     timers = deploy.timer_commands(d)
     assert all("$" not in c for c in timers)
     assert any("--on-unit-active=30min" in c for c in timers) and any("--on-unit-active=1min" in c for c in timers)
+    # status.json goes into the project's directory (data/<project>/), the refresh gets the data root
+    pt = deploy.timer_commands(dict(d, project="proj_a"))
+    assert any("--out /srv/flow/data/proj_a/status.json" in c for c in pt)
+    assert any("refresh" in c and "--data /srv/flow/data " in c + " " for c in pt)
+    assert "/data/projects.json" in deploy.HEALTH_PATHS
     with pytest.raises(deploy.DeployError):
         deploy.web_unit_command(dict(d, host="0.0.0.0"))

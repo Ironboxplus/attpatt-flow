@@ -4,12 +4,17 @@ with a static directory, the web view's static export.
 Why the standard library and not FastAPI: a handful of GET endpoints over one in-memory document and files; the
 production environment must not get new packages, and a separate venv for this alone is not worth it.
 
+  GET /api/projects          {"projects": [{id, name, path}]} (projects.json; a flat data directory = one project)
   GET /api/graph?model=&dataset=&split=&kind=&since=&until=&q=&machine=   filtered nodes + arrows (+ events)
   GET /api/node/{id}         node, producing arrows, upstream / downstream chains
   GET /api/events?since=&until=
-  GET /api/status            running arrows / units and card use (status.json next to the snapshot, or status_fn)
+  GET /api/status            running tasks, services and card use (the project's status.json, or status_fn)
   GET /api/meta              meta.json
-  GET /data/<file>           files of the data directory (graph.json, meta.json, status.json, cards/<id>.json)
+  GET /api/select?spec=<url-encoded JSON>   selection spec -> manifest (selection.py), read-only
+  GET /data/<file>           files of the data directory (projects.json, <project>/graph.json, meta.json,
+                             status.json, cards/<id>.json); /data/projects.json is answered for a flat directory too
+Every /api/ endpoint except projects / select takes the project as ?project=<id> or as /api/p/<id>/<endpoint>;
+without one it answers for the first project of projects.json; an unknown project is a 404.  Projects never mix.
   GET /<anything else>       with static_dir: the file under it (dir -> its index.html, "x" -> "x.html"), else
                              index.html (client-side routes); without static_dir: 404
 Paths are resolved below their directory on every request (a "current" symlink switched by deploy takes effect at
@@ -20,12 +25,13 @@ import json
 import mimetypes
 import os
 import posixpath
+import re
 import threading
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Callable
 
-from . import export, query
+from . import export, projects, query, selection
 
 TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".mjs": "text/javascript",
          ".css": "text/css; charset=utf-8", ".json": "application/json; charset=utf-8", ".svg": "image/svg+xml",
@@ -63,16 +69,24 @@ def safe_join(base: str, rel: str) -> str | None:
 
 def make_server(data_dir: str, host: str, port: int = 8765, status_fn: Callable[[], dict] | None = None,
                 static_dir: str | None = None) -> ThreadingHTTPServer:
-    store = Store(data_dir)
+    stores: dict[str, Store] = {}
+    stores_lock = threading.Lock()
 
-    def default_status() -> dict:
-        p = os.path.join(data_dir, "status.json")
-        if os.path.isfile(p):
-            with open(p, encoding="utf-8") as f:
-                return json.load(f)
+    def store_for(pdir: str) -> Store:
+        with stores_lock:
+            if pdir not in stores:
+                stores[pdir] = Store(pdir)
+            return stores[pdir]
+
+    def default_status(pdir: str) -> dict:
+        for p in (os.path.join(pdir, "status.json"), os.path.join(data_dir, "status.json")):
+            if os.path.isfile(p):
+                with open(p, encoding="utf-8") as f:
+                    return json.load(f)
         return {"running": [], "cards": []}
 
-    status = status_fn or default_status
+    def status(pdir: str) -> dict:
+        return status_fn() if status_fn else default_status(pdir)
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -101,7 +115,28 @@ def make_server(data_dir: str, host: str, port: int = 8765, status_fn: Callable[
             self.wfile.write(body)
 
         def api(self, u, qs) -> None:
-            doc = store.reload()
+            path = u.path
+            m = re.match(r"/api/p/([^/]+)(/.*)$", path)          # /api/p/<project>/graph == /api/graph?project=
+            if m:
+                qs = dict(qs, project=urllib.parse.unquote(m.group(1)))
+                path = "/api" + m.group(2)
+            if path == "/api/projects":
+                return self.send(200, {"projects": projects.load(data_dir)})
+            if path == "/api/select":
+                try:
+                    spec = json.loads(qs.get("spec") or "")
+                except ValueError:
+                    return self.send(400, {"error": "spec: not JSON"})
+                errs = selection.validate_spec(spec)
+                if errs:
+                    return self.send(400, {"error": "; ".join(errs)})
+                return self.send(200, selection.resolve(spec, data_dir))
+            found = projects.directory(data_dir, qs.get("project"))
+            if found is None:
+                return self.send(404, {"error": f"no project {qs.get('project') or '(none)'}"})
+            _proj, pdir = found
+            doc = store_for(pdir).reload()
+            u = u._replace(path=path)
             if u.path == "/api/graph":
                 keys = ("model", "dataset", "split", "kind", "since", "until", "q", "machine")
                 r = query.filter_graph(doc, **{k: qs.get(k) or None for k in keys})
@@ -119,9 +154,9 @@ def make_server(data_dir: str, host: str, port: int = 8765, status_fn: Callable[
                       and (not qs.get("until") or e["time"] <= qs["until"])]
                 return self.send(200, {"events": ev})
             if u.path == "/api/status":
-                return self.send(200, status())
+                return self.send(200, status(pdir))
             if u.path == "/api/meta":
-                with open(os.path.join(data_dir, "meta.json"), encoding="utf-8") as f:
+                with open(os.path.join(pdir, "meta.json"), encoding="utf-8") as f:
                     return self.send(200, json.load(f))
             return self.send(404, {"error": "unknown endpoint"})
 
@@ -148,6 +183,8 @@ def make_server(data_dir: str, host: str, port: int = 8765, status_fn: Callable[
             try:
                 if u.path == "/api" or u.path.startswith("/api/"):
                     return self.api(u, qs)
+                if u.path == "/data/projects.json" and not os.path.isfile(os.path.join(data_dir, "projects.json")):
+                    return self.send(200, projects.load(data_dir))          # flat layout: one project in place
                 if u.path.startswith("/data/"):
                     p = safe_join(data_dir, u.path[len("/data/"):])
                     if p is None or not os.path.isfile(p):

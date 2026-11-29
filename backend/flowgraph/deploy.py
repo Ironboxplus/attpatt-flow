@@ -104,11 +104,14 @@ def _get(url: str, timeout: float = 10) -> tuple[int, bytes]:
         return 0, b""
 
 
+HEALTH_PATHS = ("/", "/data/projects.json", "/api/status")
+
+
 def health(url: str, sha: str, check_sha=None, retries: int = 10, wait_s: float = 2.0) -> tuple[bool, str]:
     check_sha = check_sha or same_commit
     why = ""
     for _ in range(max(1, retries)):
-        codes = {p: _get(url.rstrip("/") + p)[0] for p in ("/", "/data/graph.json", "/api/status")}
+        codes = {p: _get(url.rstrip("/") + p)[0] for p in HEALTH_PATHS}
         code, body = _get(url.rstrip("/") + "/build.json")
         got = ""
         if code == 200:
@@ -211,7 +214,8 @@ def timer_commands(d: dict) -> list[str]:
         [d["python"], "-m", "flowgraph", "refresh", "--config", d["config"], "--data", d["data"],
          "--workers", str(int(d.get("workers", 16)))]
     status = base[:2] + ["--unit", name + "-status", "--on-active=30s", "--on-unit-active=1min"] + base[2:] + \
-        [d["python"], "-m", "flowgraph", "status", "--out-root", d["out_root"], "--out", d["data"] + "/status.json"]
+        [d["python"], "-m", "flowgraph", "status", "--out-root", d["out_root"], "--config", d["config"],
+         "--out", d["data"] + "/" + str(d.get("project") or "default") + "/status.json"]
     out = []
     for unit, cmd in ((name, refresh), (name + "-status", status)):
         out.append(f"sudo systemctl stop {q(unit)}.timer {q(unit)}.service 2>/dev/null; "

@@ -7,7 +7,9 @@
   datacard --inventory INV.json --root OUT --out CARDS [--cache C] [--workers N] [--limit N]   (read-only on OUT)
   refresh --config C --data DIR          (remote machine: inventory + cards + export; the refresh timer runs it)
   deploy --artifact web-out.tgz --sha SHA --sha256 HEX [--install-code] ;  deploy --timers ;  deploy --print
-  status --out-root DIR --out STATUS.json
+  status --out-root DIR --out STATUS.json [--config C]   (running = experiment tasks; this tool's units = services)
+  projects --data DIR [--migrate --config C]   (list; copy a flat data directory into DIR/<project>/, originals kept)
+  select --spec SPEC.json --data DIR ;  select --schema       (selection spec -> manifest, read-only)
   snapshot ROOT --out LISTING.txt ;  snapdiff A.txt B.txt ;  invdiff INV_A.json INV_B.json
   sync [--status] [--skip-remote] [--no-cards] [--deploy] [--config C]   (local machine; needs config.local.yaml)
   plan REQUEST.md --dry-run --root OUT [--config C] [--json PLAN.json] [--count-rows]   (scheduler, read-only)
@@ -22,7 +24,7 @@ import os
 import sys
 import time
 
-from . import attpatt, build, catalog, config, export, scan_local, scan_out, serve, snapshot, status, sync
+from . import attpatt, build, catalog, config, export, projects, scan_local, scan_out, serve, snapshot, status, sync
 
 
 def _write_json(path: str, obj) -> None:
@@ -160,6 +162,15 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--host-json")
     p.add_argument("--no-host", action="store_true", help="scheduler status without reading the machine")
     p.add_argument("--brief", action="store_true", help="one line: counts, running arrows + cards, last IDLE, failures")
+    p = sub.add_parser("projects", help="projects of a data directory; --migrate copies a flat one into <project>/")
+    p.add_argument("--data", required=True)
+    p.add_argument("--migrate", action="store_true")
+    p.add_argument("--register", action="store_true", help="add / rename the config's project in projects.json")
+    p.add_argument("--config")
+    p = sub.add_parser("select", help="selection spec -> manifest of nodes across projects (read-only)")
+    p.add_argument("--spec")
+    p.add_argument("--data")
+    p.add_argument("--schema", action="store_true", help="print the JSON schema of a spec")
     p = sub.add_parser("snapshot")
     p.add_argument("root")
     p.add_argument("--out", required=True)
@@ -279,7 +290,36 @@ def main(argv: list[str] | None = None) -> int:
             pass
         return 0
     if a.cmd == "status":
-        _write_json(a.out, status.collect(a.out_root))
+        sc = (config.load(a.config).get("scheduler") or {}) if a.config else {}
+        _write_json(a.out, status.collect(a.out_root, tool_prefix=sc.get("unit_prefix") or "attpatt-flow-"))
+        return 0
+    if a.cmd == "projects":
+        from . import projects
+        if (a.migrate or a.register) and not a.config:
+            print("--migrate / --register need --config (its project: {id, name})", file=sys.stderr)
+            return 2
+        if a.migrate:
+            copied = projects.migrate_flat(a.data, config.load(a.config))
+            print(json.dumps({"copied": copied}, ensure_ascii=False))
+        if a.register:
+            projects.register(a.data, config.load(a.config))
+        print(json.dumps(projects.load(a.data), ensure_ascii=False, indent=1))
+        return 0
+    if a.cmd == "select":
+        from . import selection
+        if a.schema:
+            print(json.dumps(selection.SCHEMA, ensure_ascii=False, indent=1))
+            return 0
+        if not (a.spec and a.data):
+            print("select needs --spec and --data (or --schema)", file=sys.stderr)
+            return 2
+        with open(a.spec, encoding="utf-8") as f:
+            spec = json.load(f)
+        errs = selection.validate_spec(spec)
+        if errs:
+            print("; ".join(errs), file=sys.stderr)
+            return 2
+        print(json.dumps(selection.resolve(spec, a.data), ensure_ascii=False, indent=1))
         return 0
     if a.cmd == "snapshot":
         print(snapshot.write(a.root, a.out))
@@ -311,6 +351,7 @@ def _deploy(a) -> int:
     cfg = config.load(path)
     d = dict(cfg.get("deploy") or {})
     d.setdefault("url", f"http://{d.get('host')}:{d.get('port')}")
+    d.setdefault("project", projects.project_of(cfg)["id"])
     try:
         if a.print:
             print(deploy.web_unit_command(d))

@@ -19,7 +19,7 @@ import subprocess
 import tarfile
 import time
 
-from . import build, catalog, export, scan_local
+from . import build, catalog, export, projects, scan_local
 
 PKG = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(PKG))
@@ -58,7 +58,7 @@ def package_tar(path: str) -> int:
 
 def remote_cfg(cfg: dict) -> dict:
     keep = ("models", "suites", "cells", "machines", "copied_from", "this_machine", "test_names", "display_names",
-            "log_utc_offset_hours", "scheduler", "remote", "deploy")
+            "log_utc_offset_hours", "scheduler", "remote", "deploy", "project")
     return {k: cfg[k] for k in keep if k in cfg}
 
 
@@ -107,7 +107,7 @@ def remote_status(cfg: dict, data_dir: str, log=print) -> None:
     r = cfg["remote"]
     q = shlex.quote
     _ssh(r["ssh"], f"cd {q(r['work'])} && {_env(r)} nice -n 19 {q(r['python'])} -m flowgraph status "
-                   f"--out-root {q(r['out_root'])} --out {q(r['work'] + '/status.json')}")
+                   f"--out-root {q(r['out_root'])} --config {q(config_path(r))} --out {q(r['work'] + '/status.json')}")
     _scp(f"{r['ssh']}:{r['work']}/status.json", os.path.join(data_dir, "status.json"))
     log("status.json refreshed")
 
@@ -157,35 +157,55 @@ def upload_deploy_data(cfg: dict, data_dir: str, inv_local: dict, journals: list
         for j in journals:
             if os.path.isfile(j):
                 t.add(j, arcname="local_inputs/journals/" + os.path.basename(j))
+    pid = projects.project_of(cfg)["id"]
     snap = os.path.join(tmpdir, "snapshot.tgz")
-    with tarfile.open(snap, "w:gz") as t:
-        for name in ("graph.json", "meta.json", "status.json"):
-            p = os.path.join(data_dir, name)
-            if os.path.isfile(p):
-                t.add(p, arcname="data/" + name)
-        for name in sorted(os.listdir(data_dir)):
-            if name.startswith("cell_") and name.endswith(".json"):
-                t.add(os.path.join(data_dir, name), arcname="data/" + name)
-        cards = os.path.join(data_dir, "cards")
-        if os.path.isdir(cards):
-            t.add(cards, arcname="data/cards")
+    write_snapshot_tar(data_dir, pid, snap)
     _scp(inputs, f"{host}:{up}/local_inputs.tgz")
     _scp(snap, f"{host}:{up}/snapshot.tgz")
-    _ssh(host, f"set -e; rm -rf {q(up + '/li')} {q(up + '/sn')}; mkdir -p {q(up + '/li')} {q(up + '/sn')}; "
+    pdst = f"{dst}/{pid}"
+    # a flat deploy.data from before is first copied into deploy.data/<project>/ (flat files kept), then only this
+    # project's directory is swapped and projects.json updated (other projects untouched)
+    py = f"{_env(r)} {q(r['python'])} -m flowgraph projects --data {q(dst)} --config {q(config_path(r))}"
+    _ssh(host, f"set -e; rm -rf {q(up + '/li')} {q(up + '/sn')}; mkdir -p {q(up + '/li')} {q(up + '/sn')} {q(dst)}; "
                f"tar -xzf {q(up + '/local_inputs.tgz')} -C {q(up + '/li')}; "
                f"tar -xzf {q(up + '/snapshot.tgz')} -C {q(up + '/sn')}; "
                f"rm -rf {q(work + '/local_inputs.old')}; "
                f"if [ -d {q(work + '/local_inputs')} ]; then mv {q(work + '/local_inputs')} {q(work + '/local_inputs.old')}; fi; "
-               f"mv {q(up + '/li/local_inputs')} {q(work + '/local_inputs')}; mkdir -p {q(os.path.dirname(dst))}; "
-               f"rm -rf {q(dst + '.old')}; if [ -d {q(dst)} ]; then mv {q(dst)} {q(dst + '.old')}; fi; "
-               f"mv {q(up + '/sn/data')} {q(dst)}; rm -rf {q(up + '/li')} {q(up + '/sn')} "
-               f"{q(up + '/local_inputs.tgz')} {q(up + '/snapshot.tgz')}", timeout=1800)
-    log("snapshot and local inputs uploaded to deploy.data / remote.work/local_inputs")
+               f"mv {q(up + '/li/local_inputs')} {q(work + '/local_inputs')}; "
+               f"{py} --migrate > /dev/null; "
+               f"rm -rf {q(pdst + '.old')}; if [ -d {q(pdst)} ]; then mv {q(pdst)} {q(pdst + '.old')}; fi; "
+               f"mv {q(up + '/sn/data/' + pid)} {q(pdst)}; {py} --register > /dev/null; "
+               f"rm -rf {q(up + '/li')} {q(up + '/sn')} {q(up + '/local_inputs.tgz')} {q(up + '/snapshot.tgz')}",
+         timeout=1800)
+    log(f"snapshot uploaded to deploy.data/{pid}, local inputs to remote.work/local_inputs")
+
+
+def snapshot_members(data_dir: str, pid: str) -> list[str]:
+    """archive names of one project's snapshot: data/<project>/graph.json, meta.json, status.json, cell_*.json, cards/"""
+    out = []
+    for name in sorted(os.listdir(data_dir)):
+        p = os.path.join(data_dir, name)
+        if name in projects.FILES or (name.startswith("cell_") and name.endswith(".json")):
+            out.append(f"data/{pid}/{name}")
+        elif name == "cards" and os.path.isdir(p):
+            out.extend(f"data/{pid}/cards/{c}" for c in sorted(os.listdir(p)))
+    return out
+
+
+def write_snapshot_tar(data_dir: str, pid: str, path: str) -> None:
+    with tarfile.open(path, "w:gz") as t:
+        for name in snapshot_members(data_dir, pid):
+            t.add(os.path.join(data_dir, *name.split("/")[2:]), arcname=name)
 
 
 def run(cfg: dict, data_dir: str | None = None, status_only: bool = False, skip_remote: bool = False,
         cards: bool = True, deploy_data: bool = False, log=print) -> dict:
-    data_dir = data_dir or os.path.join(REPO, "web", "public", "data")
+    # data_dir is the data root of every project; this config's project goes into data_dir/<project>/ (a flat
+    # data_dir from before is first copied there, its files kept)
+    data_root = data_dir or os.path.join(REPO, "web", "public", "data")
+    os.makedirs(data_root, exist_ok=True)
+    projects.migrate_flat(data_root, cfg)
+    data_dir = projects.snapshot_dir(data_root, cfg)
     os.makedirs(data_dir, exist_ok=True)
     work = os.path.join(REPO, ".flowgraph")
     os.makedirs(work, exist_ok=True)
@@ -220,7 +240,8 @@ def run(cfg: dict, data_dir: str | None = None, status_only: bool = False, skip_
     meta = export.write(g, cfg, data_dir, sources={"remote_out": "remote output tree", "local": "local checkout",
                                                    "journals": [os.path.basename(j) for j in journals]},
                         cards_dir=os.path.join(data_dir, "cards"))
-    log(f"export: {json.dumps(meta['counts'], ensure_ascii=False)}; experiments {meta.get('experiments')}, "
+    projects.register(data_root, cfg)
+    log(f"export:{json.dumps(meta['counts'], ensure_ascii=False)}; experiments {meta.get('experiments')}, "
         f"experiment cards {meta.get('experiment_cards')}")
     log(f"journal: {json.dumps(stats['journal'], ensure_ascii=False)[:600]}")
     if stats["problems"]:

@@ -8,6 +8,7 @@ import os
 
 from . import experiments as X
 from . import model as M
+from . import projects
 
 MAX_BYTES = 5 * 2 ** 20
 
@@ -81,6 +82,7 @@ def document(g: M.Graph, cfg: dict) -> dict:
                   "kinds": list(M.NODE_KINDS), "arrow_types": list(M.ARROW_TYPES), "statuses": list(M.STATUSES)}
     ex = _clean(X.group(g, cfg))
     d["experiments"], d["experiment_edges"] = ex["experiments"], ex["edges"]
+    d["project"] = projects.project_of(cfg)
     d["sharded"] = False
     return d
 
@@ -188,7 +190,7 @@ def write(g: M.Graph, cfg: dict, out_dir: str, sources: dict | None = None, max_
     meta = {"generated": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "sources": sources or {}, "counts": full_counts, "sharded": bool(shards), "shards": shards,
             "bytes": len(text.encode()), "graph_meta": g.meta, "experiment_cards": exp_cards,
-            "experiments": len(d.get("experiments") or [])}
+            "experiments": len(d.get("experiments") or []), "project": d["project"]}
     with open(os.path.join(out_dir, "meta.json"), "w", encoding="utf-8") as f:
         f.write(json.dumps(_clean(meta), ensure_ascii=False, indent=1, sort_keys=True, default=str))
     return meta
