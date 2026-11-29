@@ -55,9 +55,16 @@ def run_dir(out: pathlib.Path, root: str, model: str, tag: str, suite: str, seed
         shard = model_dir / "gen" / f"{model}__shard0of1__s{seed}"
         shard.mkdir(parents=True, exist_ok=True)
         if results:
+            # the model's own generation config sits outside the output tree (as on the machine)
+            mpath = out.parent / "models" / model
+            if not (mpath / "generation_config.json").exists():
+                _j(mpath / "generation_config.json", {"temperature": 0.7})
             _j(shard / "results" / "x" / "results_1.json",
-               {"config_general": {"model_config": {"generation_parameters": {"max_new_tokens": 32, "temperature": 0.7},
-                                                    "seed": seed, "dtype": "float16"}}}, mtime=mtime)
+               {"config_general": {"model_name": str(mpath),
+                                   "model_config": {"generation_parameters": {"max_new_tokens": 32, "temperature": 0.7},
+                                                    "seed": seed, "dtype": "float16", "system_prompt": None,
+                                                    "override_chat_template": None, "add_special_tokens": True}}},
+               mtime=mtime)
     if census:
         _w(model_dir / "census.parquet", data=b"PAR1fakePAR1", mtime=mtime + 10)
     return model_dir

@@ -1,7 +1,7 @@
 """Experiment grouping: one card = one experiment across models x datasets x seeds (synthetic graphs only)."""
 import json
 
-from flowgraph import build, experiments, export, scan_local, scan_out
+from flowgraph import build, experiments, export, scan_local, scan_out, settings
 from flowgraph import model as M
 
 CFG = {
@@ -12,11 +12,25 @@ CFG = {
 }
 
 
-def node(kind, path, model=None, dataset=None, split=None, seeds=None, status="ok", label=None, **kw):
+F = settings.field
+# a complete setting per kind (plan 7.4: the experiment key is the setting); tests about the path key ask for {}
+DEFAULT_SETTING = {
+    "answers": {"arms": F(["BaselineStrategy:EOS ×2"], "a.txt"), "decode": F("sample", "r.json"),
+                "sampling": F("model", "r.json"), "max_new_tokens": F(32768, "r.json"),
+                "template": F({"system_prompt": None}, "r.json")},
+    "prefill": {"actions": F("own", "p.parquet"), "answer_tokens": F(128, "p.parquet"),
+                "prompt_stats": F(True, "p.parquet")},
+    "router": {"method": F("v4", "x"), "feature_set": F("dec", "x"), "learner": F("ridge", "x"), "rule": F("fin", "x")},
+    "probe": {"name": F("prune", "x")},
+}
+
+
+def node(kind, path, model=None, dataset=None, split=None, seeds=None, status="ok", label=None, setting=None, **kw):
     part = M.partition(model, dataset, split, seeds)
     nid = M.plain_id(kind, "t", path)
+    s = DEFAULT_SETTING.get(kind, {}) if setting is None else setting
     return M.Node(id=nid, kind=kind, label=label or path, partition=part, paths=[path] if path else [],
-                  status=status, **kw)
+                  status=status, setting=dict(s), **kw)
 
 
 def graph(*nodes, arrows=()):
@@ -39,15 +53,23 @@ def test_same_pattern_other_model_dataset_seed_is_one_experiment():
     res = experiments.group(graph(a, b, c), CFG)
     ea = exp_of(res, a)
     assert ea is exp_of(res, b) is exp_of(res, c)
-    assert ea["key"] == "answers:gc_20260101/{M}_p2s{seed}/{D}/{M}"
+    assert ea["key"].startswith("sig:answers:")                 # plan 7.4: the key is the setting, not the path
+    assert experiments.key_of(a, CFG) == "answers:gc_20260101/{M}_p2s{seed}/{D}/{M}"   # still the fallback key
     assert ea["id"].startswith("e_")
 
 
-def test_other_run_root_is_not_merged():
+def test_other_run_root_same_setting_is_merged_unread_is_not():
+    # plan 7.4 flipped the old path rule: the same setting in another run root is the same experiment
     a = node("answers", "gc_20260101/modela_1b_p2s3/dsa_train/modela_1b", "modela_1b", "dsa", "train", [3])
     b = node("answers", "gc_20260202/modela_1b_p2s3/dsa_train/modela_1b", "modela_1b", "dsa", "train", [3])
     res = experiments.group(graph(a, b), CFG)
-    assert exp_of(res, a)["id"] != exp_of(res, b)["id"]
+    assert exp_of(res, a) is exp_of(res, b)
+    assert len(exp_of(res, a)["member_marks"]) == 1            # same cell + seed: one copy counted
+    # without a readable setting a node is not merged into the signed experiment of the same path pattern
+    c = node("answers", "gc_20260101/modela_1b_p2s4/dsa_train/modela_1b", "modela_1b", "dsa", "train", [4], setting={})
+    res = experiments.group(graph(a, c), CFG)
+    assert exp_of(res, c)["id"] != exp_of(res, a)["id"]
+    assert exp_of(res, c)["setting_complete"] is False
 
 
 def test_kind_is_part_of_the_key():
@@ -62,10 +84,8 @@ def test_model_name_prefix_of_another_is_not_replaced():
     b = node("routing", "rt/mx3_dsa_testb11.route.json", "mx3_1b", "dsa", "test", [11])
     # a node of mx3 whose path names the other model: "mx3" must not match inside "mx35"
     c = node("routing", "rt/mx35_dsa_x.route.json", "mx3_1b", "dsa", "test", [11])
-    res = experiments.group(graph(a, b, c), CFG)
-    assert exp_of(res, a)["key"] == "routing:rt/{M}_{D}_testb{seed}.route.json"
-    assert exp_of(res, a) is exp_of(res, b)
-    assert exp_of(res, c)["key"] == "routing:rt/mx35_{D}_x.route.json"
+    assert experiments.key_of(a, CFG) == experiments.key_of(b, CFG) == "routing:rt/{M}_{D}_testb{seed}.route.json"
+    assert experiments.key_of(c, CFG) == "routing:rt/mx35_{D}_x.route.json"
 
 
 def test_seed_matches_whole_number_fragments_only():
@@ -110,14 +130,28 @@ def test_coverage_missing_partial_failed_running():
     assert "log says done but no rows" in text
 
 
+def _routed_reads(specs):
+    """router -> routing -> read chains (a read's setting includes its routing decision's)"""
+    nodes, arrows = [], []
+    for i, (m, d, s, metrics) in enumerate(specs):
+        r = node("router", f"rt/{m}_{d}.router.json", m, d, "train")
+        t = node("routing", f"rt/{m}_{d}_test{s}.route.json", m, d, "test", [s])
+        rd = node("read", f"rt/v4_{m}_{d}_test_test{s}.read.json", m, d, "test", [s], metrics=metrics,
+                  setting={"read_rule": settings.field("v4", "x (file name)")})
+        nodes += [r, t, rd]
+        arrows += [M.Arrow(id=M.arrow_id("route", [r.id], {"i": i}), type="route", inputs=[r.id], outputs=[t.id]),
+                   M.Arrow(id=M.arrow_id("read", [t.id], {"i": i}), type="read", inputs=[t.id], outputs=[rd.id])]
+    return nodes, arrows
+
+
 def test_reads_summarised_per_cell_never_across():
-    r = [node("read", f"rt/v4_modela_1b_dsa_test_test{s}.read.json", "modela_1b", "dsa", "test", [s],
-              metrics={"router_value": v, "router_minus_fixed": v / 2, "fixed_value": 0.5, "insert_share": 0.5})
-         for s, v in ((11, 1.0), (12, 3.0))]
-    r.append(node("read", "rt/v4_modela_1b_dsb_test_test11.read.json", "modela_1b", "dsb", "test", [11],
-                  metrics={"router_value": -4.0, "router_minus_fixed": -1.0}))
-    res = experiments.group(graph(*r), CFG)
-    e = res["experiments"][0]
+    ns, arrows = _routed_reads(
+        [("modela_1b", "dsa", s, {"router_value": v, "router_minus_fixed": v / 2, "fixed_value": 0.5,
+                                  "insert_share": 0.5}) for s, v in ((11, 1.0), (12, 3.0))]
+        + [("modela_1b", "dsb", 11, {"router_value": -4.0, "router_minus_fixed": -1.0})])
+    res = experiments.group(graph(*ns, arrows=arrows), CFG)
+    e = exp_of(res, ns[2])
+    assert all(exp_of(res, n) is e for n in ns if n.kind == "read")
     assert set(e["metrics"]["cells"]) == {"modela_1b|dsa", "modela_1b|dsb"}
     assert e["metrics"]["cells"]["modela_1b|dsa"]["router_value"] == 2.0
     assert e["metrics"]["cells"]["modela_1b|dsa"]["seeds"] == [11, 12]
@@ -162,8 +196,8 @@ def test_title_and_what_are_generated():
               for i, n in enumerate(ns)]
     res = experiments.group(graph(*ns, arrows=arrows), CFG)
     e = res["experiments"][0]
-    assert e["title"] == "测试集回答 testb* · 不插入 · 种子 11–13"
-    assert e["what"].startswith("生成回答（launcher run）")
+    assert e["title"] == "测试集回答 · 不插入 ×2 · 采样（模型推荐） · 32768"      # from the setting (plan 7.4)
+    assert e["what"].startswith("生成回答 · 启动器运行：")
     assert "1 个模型 × 1 个数据集" in e["what"] and "运行根 gc" in e["what"]
 
 
@@ -172,7 +206,7 @@ def test_qset_and_pathless_nodes():
                 partition=M.partition("modela_1b", "dsa", "train"))
     q2 = M.Node(id=M.qset_id(M.partition("modelb_2b", "dsb", "train")), kind="qset", label="q2",
                 partition=M.partition("modelb_2b", "dsb", "train"))
-    lone = node("probe", "", label="loose probe")
+    lone = node("probe", "", label="loose probe", setting={})
     res = experiments.group(graph(q1, q2, lone), CFG)
     assert exp_of(res, q1) is exp_of(res, q2)
     assert any("没有路径" in x for x in exp_of(res, lone)["issues"])
@@ -194,3 +228,94 @@ def test_real_pipeline_groups_and_exports(out_tree, local_repo, cfg, journals, t
     assert by_label["modela_1b_p2s4/dsa_train"] in e3["members"]
     ids = {e["id"] for e in d["experiments"]}
     assert d["experiment_edges"] and all(x["source"] in ids and x["target"] in ids for x in d["experiment_edges"])
+
+
+# ---- review 2026-11-30: scripts per experiment, Chinese labels, unique titles
+
+
+def _gen(nodes, scripts):
+    return [M.Arrow(id=M.arrow_id("generate", [], {"i": i}), type="generate", outputs=[n.id], script=s)
+            for i, (n, s) in enumerate(zip(nodes, scripts))]
+
+
+def test_what_patterns_each_members_script_before_counting():
+    ns = [node("answers", f"gc/{m}_testb{s}/{d}_test/{m}", m, d, "test", [s])
+          for m, d, s in (("modela_1b", "dsa", 11), ("modelb_2b", "dsb", 12), ("modela_1b", "dsb", 13))]
+    scripts = [f"launcher run (unit attpatt-sample-{n.partition['model']}-{n.partition['dataset']}_test-testb{s})"
+               for n, s in zip(ns, (11, 12, 13))]
+    e = experiments.group(graph(*ns, arrows=_gen(ns, scripts)), CFG)["experiments"][0]
+    assert e["scripts"] == [{"text": "启动器运行（unit attpatt-sample-{M}-{D}-testb{seed}）", "count": 3}]
+    assert e["what"].startswith("生成回答 · 启动器运行（unit attpatt-sample-{M}-{D}-testb{seed}）：")
+    assert "modela_1b" not in e["what"] and "testb11" not in e["what"]
+
+
+def test_what_says_how_many_scripts_when_they_differ():
+    ns = [node("probe", f"pr/{m}_s1/x.json", m, "dsa", "train", [1]) for m in ("modela_1b", "modelb_2b")]
+    e = experiments.group(graph(*ns, arrows=_gen(ns, ["probe (alpha)", "probe (beta)"])), CFG)["experiments"][0]
+    assert "2 种脚本" in e["what"]
+    assert sorted(x["text"] for x in e["scripts"]) == ["探针（alpha）", "探针（beta）"]
+
+
+def test_script_labels_are_chinese_and_build_keeps_the_raw_text():
+    from flowgraph import labels
+    cases = {
+        "launcher run (unit u-1)": "启动器运行（unit u-1）",
+        "prefix rescore (answer prefill)": "前缀重打分（回答预填充）",
+        "prompt features (prefill of the prompt)": "prompt 特征（prompt 预填充）",
+        "prefix router (fit on training prefill)": "前缀 router（在训练集预填充上拟合）",
+        "prefix router (route test questions)": "前缀 router（给测试题分配插法）",
+        "prefix router read": "前缀 router 读数",
+        "routed test run": "按路由的测试运行",
+        "LightEval run (old layout)": "LightEval 运行（旧目录布局）",
+        "probe (feature_prune)": "探针（feature_prune）",
+    }
+    for raw, zh in cases.items():
+        assert labels.script_label(raw) == zh
+        assert labels.script_label(zh) == zh                       # idempotent
+    assert labels.script_label("something new") == "something new"
+    inv = {"nodes": [], "arrows": [{"id": "a_1", "type": "generate", "outputs": [],
+                                    "script": "LightEval run (old layout)"}], "events": []}
+    g, _ = build.build([inv], CFG, [])
+    a = g.arrows["a_1"]
+    assert a.script == "LightEval 运行（旧目录布局）" and a.script_raw == "LightEval run (old layout)"
+
+
+def _titles(res):
+    return [(e["stage"], e["title"]) for e in res["experiments"]]
+
+
+def test_titles_are_unique_within_a_stage():
+    paths = [
+        "arc_trial/modela_1b__dsa_test__shard0of1__s0",
+        "arms_pilot/modela_1b__dsa_test__shard0of1__s0",
+        "card1_queue2/records_resume/modela_1b__dsa_test__shard0of8__s0",
+        "rs_20261121/dry_modela_1b/dsa_test/modela_1b",
+        "rs_20261121/modela_1b_dry/dsa_test/modela_1b",
+    ]
+    # nodes whose setting was not read keep path-based titles (plus 设置未读到); those must be unique too
+    ns = [node("answers", p, "modela_1b", "dsa", "test", [0], setting={}) for p in paths]
+    ns += [node("ptail", f"dg_20261120/{b}/answer_change_dsa_train_20261119", None, "dsa", "train", setting={})
+           for b in ("boundary", "boundary_dry", "boundary_dry2")]
+    res = experiments.group(graph(*ns), CFG)
+    t = _titles(res)
+    assert len(t) == len(set(t)), t
+    # a tag that is only the seed falls back to the run root
+    assert "arc_trial" in exp_of(res, ns[0])["title"] and "s*" not in exp_of(res, ns[0])["title"]
+    # same tag in one run root: the first differing path part is added
+    assert "boundary_dry2" in exp_of(res, ns[-1])["title"]
+
+
+def test_real_snapshot_titles_unique(tmp_path):
+    """FLOWGRAPH_REAL_DOC=<graph.json> FLOWGRAPH_REAL_CONFIG=<config yaml / json>: regroup a real snapshot"""
+    import os
+    import pytest
+    doc, cfgp = os.environ.get("FLOWGRAPH_REAL_DOC"), os.environ.get("FLOWGRAPH_REAL_CONFIG")
+    if not (doc and cfgp):
+        pytest.skip("needs FLOWGRAPH_REAL_DOC and FLOWGRAPH_REAL_CONFIG (a real snapshot)")
+    from flowgraph import config
+    d = json.loads(open(doc, encoding="utf-8").read())
+    g = M.Graph.from_dict({"nodes": d["nodes"], "arrows": d["arrows"], "events": []})
+    res = experiments.group(g, config.load(cfgp))
+    import collections
+    dup = {k: v for k, v in collections.Counter(_titles(res)).items() if v > 1}
+    assert dup == {}

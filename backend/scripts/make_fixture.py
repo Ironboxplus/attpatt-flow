@@ -14,7 +14,7 @@ import tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 
-from flowgraph import build, export, scan_local, scan_out  # noqa: E402
+from flowgraph import build, export, projects, scan_local, scan_out  # noqa: E402
 from tests.conftest import T0, _j, _w, run_dir  # noqa: E402
 
 import pathlib  # noqa: E402
@@ -31,7 +31,38 @@ CFG = {
     "machines": {"/venvs/box-a/": "box-a", "/venvs/box-b/": "box-b"},
     "this_machine": "box-a",
     "test_names": [f"{d}_test" for d in DATASETS],
+    "project": {"id": "demo", "name": "Demo project"},
 }
+
+
+# arm strategies as the strategy library writes them (made-up recipe choice)
+BASE_ARMS = "b0=BaselineStrategy:EOS; b1=BaselineStrategy:EOS"
+RECIPES = {"p2": "PrefixStrategy_num_tokens10:EOS", "r7": "recipe:pad_every4"}
+
+
+def _results(shard: pathlib.Path, mpath: pathlib.Path, seed: int, mtime: float) -> None:
+    """a LightEval results json in a routed run's shard directory (sampling = the model's generation config)"""
+    _j(shard / "results" / "x" / "results_1.json",
+       {"config_general": {"model_name": str(mpath),
+                           "model_config": {"generation_parameters": {"max_new_tokens": 32, "temperature": 0.7},
+                                            "seed": seed, "system_prompt": None, "override_chat_template": None,
+                                            "add_special_tokens": True}}}, mtime=mtime)
+
+
+def _rescore(p: pathlib.Path, arms: list[str], mtime: float) -> None:
+    """a small real rescore parquet: each answer under its own strategy (action = arm), first 128 answer tokens"""
+    import pyarrow as pa  # type: ignore
+    import pyarrow.parquet as pq  # type: ignore
+    rnd = random.Random(str(p.parent.parent.name))
+    n = 30
+    arm = [arms[i % len(arms)] for i in range(n)]
+    t = pa.table({"key": [f"k{i}" for i in range(n)], "arm": arm, "action": arm,
+                  "n_out": [min(rnd.randint(16, 400), 128) for _ in range(n)],   # truncated at 128 answer tokens
+                  "lp": [[round(-rnd.random(), 3) for _ in range(8)] for _ in range(n)],
+                  "rank": [[rnd.randint(1, 3) for _ in range(8)] for _ in range(n)]})
+    p.parent.mkdir(parents=True, exist_ok=True)
+    pq.write_table(t, str(p))
+    os.utime(p, (mtime, mtime))
 
 
 def make(root: pathlib.Path) -> tuple[pathlib.Path, pathlib.Path, list[pathlib.Path]]:
@@ -47,22 +78,23 @@ def make(root: pathlib.Path) -> tuple[pathlib.Path, pathlib.Path, list[pathlib.P
                 for s in seeds:
                     tag = f"{recipe}s{s}"
                     venv = "/venvs/box-b/py" if (mi == 2 and recipe == "r7") else "/venvs/box-a/py"
-                    run_dir(out, gc, m, tag, f"{d}_train", s, f"b0=x; b1=x; {recipe}=<tok>", venv=venv,
+                    run_dir(out, gc, m, tag, f"{d}_train", s, f"{BASE_ARMS}; {recipe}={RECIPES[recipe]}", venv=venv,
                             mtime=t + k * 3600 + s * 600)
                     tagdir = f"{gc}__{m}_{tag}__{d}_train"
                     _w(out / pf / tagdir / f"log_{m}_0.txt", "loading\ndone\n", mtime=t + DAY * 0.2 + s * 60)
                     if not (mi == 1 and di == 2 and s == 5):
-                        _w(out / pf / tagdir / m / "rescore_0_0000.parquet", data=b"PAR1x", mtime=t + DAY * 0.2 + s * 60)
+                        _rescore(out / pf / tagdir / m / "rescore_0_0000.parquet", ["b0", "b1", recipe],
+                                 t + DAY * 0.2 + s * 60)
                     train.append(str(out / pf / tagdir))
             seeds = (11, 12, 13) if (mi + di) % 3 else (11, 12, 13, 14, 15, 16)
             for prefix, rule in (("v4", "se1"), ("v4w", "fin")) if di == 0 else (("v4", "fin"),):
                 means = {"p2": round(rnd.uniform(-1, 2), 2), "r7": round(rnd.uniform(-1, 2), 2)}
                 for s in seeds:
                     tt = t + DAY * (0.4 if prefix == "v4" else 0.55) + s * 300
-                    run_dir(out, gc, m, f"testb{s}", f"{d}_test", s, "b0=x; b1=x", mtime=tt - 3600)
+                    run_dir(out, gc, m, f"testb{s}", f"{d}_test", s, BASE_ARMS, mtime=tt - 3600)
                     tagdir = f"{gc}__{m}_testb{s}__{d}_test"
                     _w(out / pf / tagdir / f"log_{m}_0.txt", "done\n", mtime=tt - 1800)
-                    _w(out / pf / tagdir / m / "rescore_0_0000.parquet", data=b"PAR1x", mtime=tt - 1800)
+                    _rescore(out / pf / tagdir / m / "rescore_0_0000.parquet", ["b0", "b1"], tt - 1800)
                     route = {"candidates": ["p2", "r7"], "tau": 0.0, "fixed": "p2", "rule": rule,
                              "train_means": means,
                              "train_questions": 300, "train_seeds": 4, "feature_set": "dec", "learner": "ridge",
@@ -72,7 +104,8 @@ def make(root: pathlib.Path) -> tuple[pathlib.Path, pathlib.Path, list[pathlib.P
                     _j(out / rt / f"{stem}b{s}.route.json", route, mtime=tt)
                     _j(out / rt / f"{stem}b{s}.route.assign.json", {"q1": ["p2s0"]}, mtime=tt)
                     rsuite = out / gc / f"{m}_{prefix}r{s}" / f"{d}_test"
-                    _w(rsuite / "arms.txt", "b0=x; p2s0=<tok>", mtime=tt + 600)
+                    _w(rsuite / "arms.txt", f"b0=BaselineStrategy:EOS; p2s0={RECIPES['p2']}", mtime=tt + 600)
+                    _results(rsuite / f"{m}__{d}_test__shard0of1__s{s}", out.parent / "models" / m, s, tt + 600)
                     _j(rsuite / "assign.json", {"q1": ["p2s0"], "q2": []}, mtime=tt + 600)
                     base = rnd.uniform(-2.5, 3.5) + (1.2 if prefix == "v4w" else 0)
                     rv = round(base + rnd.uniform(-1.5, 1.5), 2)
@@ -92,8 +125,8 @@ def make(root: pathlib.Path) -> tuple[pathlib.Path, pathlib.Path, list[pathlib.P
                         f"- 判定：synthetic verdict for {m} {d}",
                         f"- training runs {m}_p2s2 and {m}_r7s3; prefill {pf}/{gc}__{m}_p2s2__{d}_train", ""]
     # a running test run (arms.txt, no census) and a stopped one
-    run_dir(out, gc, "model_a", "testb17", "dsa_test", None, "b0=x; b1=x", census=False, mtime=T0 + DAY * 8)
-    run_dir(out, gc, "model_b", "testb17", "dsb_test", None, "b0=x; b1=x", census=False, mtime=T0 + DAY * 8)
+    run_dir(out, gc, "model_a", "testb17", "dsa_test", None, BASE_ARMS, census=False, mtime=T0 + DAY * 8)
+    run_dir(out, gc, "model_b", "testb17", "dsb_test", None, BASE_ARMS, census=False, mtime=T0 + DAY * 8)
     # probe over the training prefill of every cell
     cells = {}
     for m, short in MODELS.items():
@@ -121,10 +154,12 @@ def make(root: pathlib.Path) -> tuple[pathlib.Path, pathlib.Path, list[pathlib.P
     return out, repo, logs
 
 
-def make_big(dest: str, pipelines: int = 32, seed: int = 11) -> dict:
+def make_big(dest: str, pipelines: int = 32, seed: int = 11, explore: int = 220,
+             project: tuple[str, str] = ("big", "Large synthetic project")) -> dict:
     """a large synthetic graph for the performance test (>= 2600 nodes, >= 400 experiments), built in memory:
     pipelines of answers -> prefill -> router -> routing -> read over random cells and seeds, plus standalone
-    answer runs, probes and reports.  Not committed (written by CI before the performance test)."""
+    answer runs, probes and reports.  Written as one project (dest/projects.json + dest/<project>/).  Not committed
+    (written by CI before the performance test); a small one is the second project of the smoke fixture."""
     from flowgraph import model as M
     rnd = random.Random(seed)
     g = M.Graph()
@@ -178,7 +213,7 @@ def make_big(dest: str, pipelines: int = 32, seed: int = 11) -> dict:
         for k in range(rnd.choice([1, 2, 4])):
             g.add_node(M.Node(id=M.plain_id("report", "big", f"{root}/report_{k}.json"), kind="report",
                               label=f"report_{k}.json", paths=[f"{root}/report_{k}.json"], created=iso(t), updated=iso(t)))
-    for q in range(220):                                # standalone exploratory answer runs (one or two cells)
+    for q in range(explore):                            # standalone exploratory answer runs (one or two cells)
         t = t0 + q * DAY * 0.12
         for m, d in rnd.sample(cells_, rnd.choice([1, 1, 2])):
             for s in range(rnd.choice([1, 2, 3])):
@@ -190,9 +225,12 @@ def make_big(dest: str, pipelines: int = 32, seed: int = 11) -> dict:
         n = M.Node(id=M.plain_id("unclassified", "big", f"weird_{k}"), kind="unclassified", label=f"weird_{k}",
                    paths=[f"weird_{k}"], issues=["nothing recognisable"])
         g.add_node(n)
-    meta = export.write(g, CFG, dest, sources={"fixture": "make_fixture.py --big"})
-    with open(os.path.join(dest, "status.json"), "w", encoding="utf-8", newline="\n") as f:
-        json.dump({"time": "2026-01-10T00:00:00Z", "running": [], "cards": []}, f)
+    cfg = dict(CFG, project={"id": project[0], "name": project[1]})
+    pdir = projects.snapshot_dir(dest, cfg)
+    meta = export.write(g, cfg, pdir, sources={"fixture": "make_fixture.py --big"})
+    with open(os.path.join(pdir, "status.json"), "w", encoding="utf-8", newline="\n") as f:
+        json.dump({"time": "2026-01-10T00:00:00Z", "running": [], "services": [], "cards": []}, f)
+    projects.register(dest, cfg)
     return meta
 
 
@@ -209,7 +247,7 @@ def write_cards(out: pathlib.Path, g, dest: str, tmp: str) -> dict:
         st = os.stat(p)
         pq.write_table(pa.Table.from_pylist(rows), str(p))
         os.utime(p, (st.st_mtime, st.st_mtime))
-    for p in sorted(out.rglob("rescore_*.parquet")):
+    for p in []:                                       # rescore parquets are written real by make()
         n = 30
         t = pa.table({"key": [f"k{i}" for i in range(n)], "arm": ["b0" if i % 2 else "b1" for i in range(n)],
                       "n_out": [rnd.randint(16, 128) for _ in range(n)],
@@ -250,7 +288,12 @@ def main() -> None:
         meta = make_big(dest)
         print(json.dumps({"counts": meta["counts"], "experiments": meta["experiments"]}, ensure_ascii=False))
         return
-    dest = os.path.abspath(sys.argv[1])
+    root = os.path.abspath(sys.argv[1])
+    for old in ("graph.json", "meta.json", "status.json", "projects.json"):   # an older flat layout
+        if os.path.isfile(os.path.join(root, old)):
+            os.remove(os.path.join(root, old))
+    dest = projects.snapshot_dir(root, CFG)
+    os.makedirs(dest, exist_ok=True)
     with tempfile.TemporaryDirectory() as tmp:
         out, repo, logs = make(pathlib.Path(tmp))
         a = scan_out.inventory(str(out), CFG, adapter=None, proc_cmdlines=[f"bash run.sh {out}/runs_20260101/model_a_testb17 model_a"])
@@ -272,11 +315,17 @@ def main() -> None:
     status = {"time": "2026-01-10T00:00:00Z",
               "running": [{"unit": "attpatt-sample-model_a-dsa_test-testb17", "card": 2,
                            "paths": ["runs_20260101/model_a_testb17"], "command": "bash run.sh <out>/runs_20260101/model_a_testb17"}],
+              "services": [{"unit": "attpatt-flow-web.service", "type": "service"},
+                           {"unit": "attpatt-flow-refresh.timer", "type": "timer"}],
               "cards": [{"card": c, "mem_used_mib": 20000 if c == 2 else 300, "mem_total_mib": 32768,
                          "util": 97 if c == 2 else 0} for c in (2, 4, 5, 6)]}
     with open(os.path.join(dest, "status.json"), "w", encoding="utf-8", newline="\n") as f:
         json.dump(status, f, indent=1)
-    print(json.dumps({"counts": meta["counts"], "journal": stats["journal"]["match_rate"]}, ensure_ascii=False))
+    projects.register(root, CFG)
+    # a second, small project: the project switch and "one graph = one project" (plan 7.2)
+    meta_b = make_big(root, pipelines=2, explore=3, project=("demo_b", "Demo project B"))
+    print(json.dumps({"counts": meta["counts"], "journal": stats["journal"]["match_rate"],
+                      "second_project": meta_b["counts"]}, ensure_ascii=False))
 
 
 if __name__ == "__main__":

@@ -73,6 +73,10 @@ class Node:
     issues: list = field(default_factory=list)
     group: str | None = None
     source: str = "adopted"          # adopted (scanned) / foreign (numbers from another machine) / produced
+    # the experiment setting read from the node's own files (settings.py): {field: {"value": v, "from": rel path}};
+    # a field whose value could not be read has value None.  Model, dataset, seeds, directory and machine are not
+    # settings (they are what differs between the members of one experiment).
+    setting: dict = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         # every node carries all partition keys (notes / unclassified have none set)
@@ -103,6 +107,7 @@ class Arrow:
     rc: int | None = None
     edge_source: str = "structural"
     status: str = "ok"
+    script_raw: str | None = None      # the scanner's own (English) text; script holds the Chinese label (labels.py)
 
     def validate(self) -> None:
         if self.type not in ARROW_TYPES:

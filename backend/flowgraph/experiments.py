@@ -17,8 +17,11 @@ datasets."""
 from __future__ import annotations
 
 import collections
+import json
 import re
 
+from . import labels
+from . import signature as SG
 from . import model as M
 
 STAGE = {"qset": 0, "answers": 1, "prefill": 2, "ptail": 2, "screen": 3, "router": 3, "probe": 3, "routing": 4,
@@ -127,24 +130,161 @@ def _arms_text(arms: list[str]) -> str:
     return " + ".join(parts)
 
 
+def _clean(seg: str) -> str:
+    """a path part for a title: model / dataset placeholders dropped, the seed shown as *"""
+    t = re.sub(r"\{M\}|\{D\}", "", seg.replace("{seed}", "*")).strip("_.-")
+    return re.sub(r"[_]{2,}", "_", t)
+
+
+def _informative(t: str) -> bool:
+    """at least three letters or digits besides the seed mark ("s*" and "*" say nothing)"""
+    return len(re.sub(r"[^A-Za-z0-9]", "", t)) >= 3
+
+
 def _tag(key: str) -> str:
-    """the recipe / run tag of a key: the first path part that carries a placeholder, placeholders dropped"""
-    body = key.split(":", 1)[1] if ":" in key else key
+    """the recipe / run tag of a key: the first path part that carries a placeholder, placeholders dropped; a tag
+    that says nothing (only the seed is left) falls back to the run root"""
+    body = (key.split(":", 1)[1] if ":" in key else key).split("|", 1)[0]
     segs = body.split("/")
     for seg in segs[1:] + segs[:1]:
         for part in seg.split("__"):
             if "{M}" in part or "{seed}" in part:
-                t = part.replace("{seed}", "*")
-                t = re.sub(r"\{M\}|\{D\}", "", t).strip("_.-")
-                t = re.sub(r"[_]{2,}", "_", t)
+                t = _clean(part)
                 if t and t != "*":
-                    return t
+                    return t if _informative(t) else (_clean(segs[0]) or t)
     for seg in (segs[-1], segs[0]):
-        t = re.sub(r"\{M\}|\{D\}|\{seed\}", "", seg).strip("_.-")
-        t = re.sub(r"[_]{2,}", "_", t)
+        t = re.sub(r"[_]{2,}", "_", re.sub(r"\{M\}|\{D\}|\{seed\}", "", seg).strip("_.-"))
         if t:
             return t
     return segs[-1]
+
+
+def _key_parts(key: str) -> list[str]:
+    body = (key.split(":", 1)[1] if ":" in key else key).split("|", 1)[0]
+    return body.split("/")
+
+
+def _short(v) -> str:
+    if isinstance(v, dict):
+        v = " ".join(f"{k}={x}" for k, x in v.items() if x is not None) or "默认"
+    elif isinstance(v, list):
+        v = "/".join(str(x) for x in v)
+    s = str(v)
+    return s if len(s) <= 40 else s[:39] + "…"
+
+
+def _sig_disambiguate(exps: list[dict], bits: dict[str, list[str]], fields_of: dict[str, dict]) -> None:
+    """experiments of different settings that got the same title: add the fields where their settings differ"""
+    # earlier stages first: an input experiment's title is final before the experiments made from it use it
+    enc = lambda x: json.dumps(x, sort_keys=True, ensure_ascii=False, default=str)  # noqa: E731
+    for stage in sorted({e["stage"] for e in exps}):
+        groups: dict[str, list[dict]] = collections.defaultdict(list)
+        for e in exps:
+            if e["stage"] == stage:
+                groups[" · ".join(bits[e["id"]])].append(e)
+        for g in groups.values():
+            if len(g) < 2 or not all(e["id"] in fields_of for e in g):
+                continue
+            names = sorted({f for e in g for f in fields_of[e["id"]]})
+            diff = [f for f in names if len({enc(fields_of[e["id"]].get(f)) for e in g}) > 1]
+            in_titles = {e["id"]: [" · ".join(bits.get(i, [])) for i in fields_of[e["id"]].get("inputs") or []]
+                         for e in g}
+            # the parts of the input titles that are not the same in every member of the group
+            common = set.intersection(*[{p for t in ts for p in t.split(" · ")} for ts in in_titles.values()]) \
+                if all(in_titles.values()) else set()
+            for e in g:
+                fs = fields_of[e["id"]]
+                out = []
+                for f in diff[:2]:
+                    if f == "inputs":
+                        mine = {p for t in in_titles[e["id"]] for p in t.split(" · ") if p}
+                        own = [p for t in in_titles[e["id"]] for p in t.split(" · ") if p and p not in common]
+                        if own:
+                            out.append("输入 " + " · ".join(dict.fromkeys(own)))
+                        else:                          # its input title is a part of the others': what it lacks
+                            lack = sorted({p for x in g if x is not e for t in in_titles[x["id"]]
+                                           for p in t.split(" · ") if p and p not in mine})
+                            if lack and all(p.startswith("题范围 ") for p in lack):
+                                out.append("输入 全部题")
+                            else:
+                                out.append("输入不带 " + " · ".join(lack[:2]) if lack else "输入另一组")
+                    elif f == "arms" and all(isinstance(x["id"] in fields_of and fields_of[x["id"]].get("arms"), list)
+                                             for x in g):
+                        # the strategies this arm set has and not every other one in the group has
+                        sets = [set(fields_of[x["id"]]["arms"]) for x in g]
+                        shared = set.intersection(*sets)
+                        count = collections.Counter(a for s_ in sets for a in s_)
+                        # the rarest strategies of the group first: they tell this arm set apart
+                        mine = [SG.strategy_text(str(a).rpartition(" ×")[0] or str(a))
+                                for a in sorted(fs["arms"], key=lambda a: (count[a], str(a))) if a not in shared]
+                        out.append("含 " + (" + ".join(mine[:3]) + (" …" if len(mine) > 3 else "") if mine else "子集"))
+                    else:
+                        out.append(f"{SG.FIELD_LABEL.get(f, f)} {_short(fs.get(f))}")
+                if out:
+                    bits[e["id"]] = bits[e["id"]] + ["、".join(out)]
+
+
+def _unique_titles(exps: list[dict], bits: dict[str, list[str]]) -> None:
+    """titles unique within a stage: experiments sharing a title get the first path part where their keys differ
+    (cleaned; the raw part when the cleaned ones still match; a running number as the last resort)"""
+    def title(e, extra):
+        b = bits[e["id"]]
+        return " · ".join(b[:1] + ([extra] if extra else []) + b[1:])
+
+    extra = {e["id"]: "" for e in exps}
+    for _round in range(3):
+        groups: dict[tuple, list[dict]] = collections.defaultdict(list)
+        for e in exps:
+            groups[(e["stage"], title(e, extra[e["id"]]))].append(e)
+        dups = [g for g in groups.values() if len(g) > 1]
+        if not dups:
+            break
+        for g in dups:
+            # the members' path key (a signature key has no readable parts)
+            parts = [_key_parts(e.get("_pathkey") or e["key"]) for e in g]
+            width = max(len(p) for p in parts)
+            cols = [i for i in range(width) if len({(p[i] if i < len(p) else "") for p in parts}) > 1]
+            done = False
+            for raw in (False, True):
+                for n in range(1, len(cols) + 1):
+                    cand = {}
+                    for e, p in zip(g, parts):
+                        segs = [(p[i] if i < len(p) else "") for i in cols[:n]]
+                        segs = [s if raw else (_clean(s) or s) for s in segs]
+                        old = extra[e["id"]]
+                        cand[e["id"]] = " · ".join(x for x in (old, "/".join(x for x in segs if x)) if x)
+                    if len({title(e, cand[e["id"]]) for e in g}) == len(g):
+                        extra.update(cand)
+                        done = True
+                        break
+                if done:
+                    break
+            if not done:
+                for k, e in enumerate(sorted(g, key=lambda x: x["key"]), 1):
+                    extra[e["id"]] = " · ".join(x for x in (extra[e["id"]], f"#{k}") if x)
+    for e in exps:
+        e["title"] = title(e, extra[e["id"]])
+
+
+_RANK = {"ok": 0, "legacy": 1, "foreign": 2, "running": 3, "partial": 4, "failed": 5}
+
+
+def _best(ms: list[M.Node]) -> M.Node:
+    """which of several members of one (cell, seed) stands for it: a finished one first, then the latest"""
+    latest_first = sorted(ms, key=lambda m: (m.updated or m.created or "", m.id), reverse=True)
+    return sorted(latest_first, key=lambda m: _RANK.get(m.status, 9))[0]
+
+
+def _mark(m: M.Node, best: M.Node) -> str:
+    """重复 (another copy of the same cell and seed) or 已被替代 (this one failed / did not check out)"""
+    where = best.paths[0] if best.paths else best.label
+    check = (m.metrics.get("prefill_check") or {}).get("verdict") if isinstance(m.metrics, dict) else None
+    if m.status in ("failed", "partial") or check == "mismatch":
+        why = check if check == "mismatch" else {"failed": "失败", "partial": "不完整"}.get(m.status, m.status)
+        return f"已被替代：{why}，同一格子和种子用 {where}"
+    if m.source == "foreign" or m.status == "foreign":
+        return f"重复：从别的机器拷来的一份，同一格子和种子用 {where}"
+    return f"重复：同一格子和种子已有 {where}"
 
 
 def _status(members: list[M.Node]) -> str:
@@ -164,12 +304,28 @@ def _mean(xs: list) -> float | None:
     return round(sum(v) / len(v), 4) if v else None
 
 
-def _what(kind: str, members: list[M.Node], producers: list[M.Arrow], key: str) -> str:
+def scripts_of(members: list[M.Node], producers: dict[str, list[M.Arrow]], cfg: dict) -> list[dict]:
+    """the step descriptions of an experiment's producing arrows, each with its own member's model / dataset / seed
+    replaced by the placeholders of pattern() (a unit name carries them), then counted per arrow"""
+    text: dict[str, str] = {}
+    for m in members:
+        for a in producers.get(m.id, []):
+            if a.script and a.id not in text:
+                text[a.id] = pattern(labels.script_label(a.script), m, cfg)
+    c = collections.Counter(text.values())
+    return [{"text": t, "count": k} for t, k in sorted(c.items(), key=lambda kv: (-kv[1], kv[0]))]
+
+
+def _what(kind: str, members: list[M.Node], producers: list[M.Arrow], key: str, scripts: list[dict]) -> str:
     types = collections.Counter(a.type for a in producers)
-    scripts = collections.Counter(a.script for a in producers if a.script)
     if types:
         verb = VERB.get(types.most_common(1)[0][0], "处理")
-        head = verb + (f"（{scripts.most_common(1)[0][0]}）" if scripts else "")
+        if len(scripts) == 1:
+            head = f"{verb} · {scripts[0]['text']}"
+        elif scripts:
+            head = f"{verb} · {len(scripts)} 种脚本"
+        else:
+            head = verb
     else:
         head = f"收编的{KIND_LABEL.get(kind, kind)}（没有找到生成它的步骤）"
     models = sorted({m.partition.get("model") for m in members if m.partition.get("model")})
@@ -190,9 +346,12 @@ def _what(kind: str, members: list[M.Node], producers: list[M.Arrow], key: str) 
         bits.append(_seed_text(seeds))
     if arms:
         bits.append("臂 " + ", ".join(arms[:6]) + (" …" if len(arms) > 6 else ""))
-    body = key.split(":", 1)[1] if ":" in key else key
-    if "/" in body or ":" not in key:
-        bits.append("运行根 " + run_root(body))
+    # run roots come from the members' paths (the key is a setting signature since plan 7.4)
+    roots = sorted({run_root(m.paths[0]) for m in members if m.paths})
+    if len(roots) == 1:
+        bits.append("运行根 " + roots[0])
+    elif roots:
+        bits.append(f"{len(roots)} 个运行根（" + "、".join(roots[:3]) + (" …" if len(roots) > 3 else "") + "）")
     bits.append(f"{len(members)} 个成员")
     return head + "：" + "，".join(bits)
 
@@ -206,12 +365,32 @@ def group(g: M.Graph, cfg: dict) -> dict:
             producers[o].append(a)
     routed = {o for a in g.arrows.values() if a.type == "generate_routed" for o in a.outputs}
 
+    signer = SG.Signer(g)
     by_key: dict[str, list[M.Node]] = collections.defaultdict(list)
+    key_of_node: dict[str, str] = {}
     for nid in sorted(g.nodes):
         n = g.nodes[nid]
         if n.kind in ATTACH:
             continue
-        by_key[key_of(n, cfg)].append(n)
+        sig = signer.of(n)
+        # an unread setting falls back to the old path key (plan 7.4): never merged into a signed experiment
+        k = f"sig:{n.kind}:{sig['hash']}" if sig else key_of(n, cfg)
+        key_of_node[nid] = k
+        by_key[k].append(n)
+
+    titles: dict[str, str] = {}
+
+    def sig_title(key: str) -> str:
+        """the title of a signature key (inputs first, memoised)"""
+        if key in titles:
+            return titles[key]
+        titles[key] = ""                                   # guards a cycle
+        rep = by_key[key][0]
+        sig = signer.memo.get(rep.id)
+        ins = [key_of_node[i] for i in (sig or {}).get("input_nodes", []) if i in key_of_node]
+        in_titles = [sig_title(k) for k in dict.fromkeys(ins) if k.startswith("sig:")]
+        titles[key] = SG.title(rep.kind, sig or {}, in_titles, routed=rep.id in routed)
+        return titles[key]
 
     attach_nodes = [g.nodes[k] for k in sorted(g.nodes) if g.nodes[k].kind in ATTACH]
     by_root: dict[str, list[str]] = collections.defaultdict(list)
@@ -224,6 +403,8 @@ def group(g: M.Graph, cfg: dict) -> dict:
                 by_note[x["source"]].append(r.id)
 
     exps, exp_of = [], {}
+    bits_of: dict[str, list[str]] = {}
+    fields_of: dict[str, dict] = {}
     for key in sorted(by_key):
         members = sorted(by_key[key], key=lambda m: ((m.partition.get("model") or ""), (m.partition.get("dataset") or ""),
                                                       (m.partition.get("seeds") or [0])[:1], m.id))
@@ -233,21 +414,34 @@ def group(g: M.Graph, cfg: dict) -> dict:
             exp_of[m.id] = eid
         cov: dict[str, dict] = {}
         extra: dict[str, dict] = {}
-        done = total = 0
+        # coverage counts each (cell, seed) once: the best member stands for it, the others are marked
+        units: dict[tuple, list[M.Node]] = collections.defaultdict(list)
         for m in members:
             c = _cell(m)
-            seeds = m.partition.get("seeds") or []
-            units = len(seeds) or 1
-            b = _bucket(m.status)
-            total += units
-            done += units if b == "seeds_ok" else 0
+            for s in m.partition.get("seeds") or [None]:
+                # a member without a cell is a unit of its own (nothing to compare it with)
+                units[(c, s) if c is not None else (None, m.id)].append(m)
+        bests: set[str] = set()
+        beaten: dict[str, tuple[M.Node, M.Node]] = {}
+        done = total = 0
+        for (c, s), ms in sorted(units.items(), key=lambda kv: (str(kv[0][0]), str(kv[0][1]))):
+            best = _best(ms)
+            bests.add(best.id)
+            for m in ms:
+                if m is not best:
+                    beaten.setdefault(m.id, (m, best))
+            b = _bucket(best.status)
+            total += 1
+            done += 1 if b == "seeds_ok" else 0
             if c is None:
                 continue
             tgt = cov if c in cells else extra
             row = tgt.setdefault(c, {"seeds_ok": 0, "seeds_partial": 0, "seeds_failed": 0, "seeds_running": 0,
                                      "seeds": []})
-            row[b] += units
-            row["seeds"] = sorted(set(row["seeds"]) | set(seeds))
+            row[b] += 1
+            if s is not None:
+                row["seeds"] = sorted(set(row["seeds"]) | {s})
+        marks = {mid: _mark(m, best) for mid, (m, best) in sorted(beaten.items()) if mid not in bests}
         per_cell = bool(cov or extra)
         missing = [c for c in cells if c not in cov] if per_cell else []
         issues = []
@@ -260,6 +454,17 @@ def group(g: M.Graph, cfg: dict) -> dict:
                 issues.append(f"失败：{m_} × {d_}（{row['seeds_failed']} 份）")
             if row["seeds_partial"]:
                 issues.append(f"不完整：{m_} × {d_}（{row['seeds_partial']} 份）")
+        dup = sum(1 for v in marks.values() if v.startswith("重复"))
+        repl = sum(1 for v in marks.values() if v.startswith("已被替代"))
+        if dup:
+            issues.append(f"重复：{dup} 个成员和别的成员是同一格子同一种子（覆盖只算一次）")
+        if repl:
+            issues.append(f"已被替代：{repl} 个成员失败或校验不符，同一格子同一种子有别的成员")
+        signed = key.startswith("sig:")
+        if not signed and kind in SG.SIGNED_KINDS:
+            miss = sorted({f for m in members for f in signer.missing.get(m.id, [])})
+            issues.append("设置未读到：缺 " + "、".join(SG.FIELD_LABEL.get(f, f) + f"（{f}）" for f in miss))
+        live = [m for m in members if m.id not in marks]
         mi = collections.Counter(x for m in members for x in m.issues)
         for text, k in mi.most_common(20):
             issues.append(text + (f"（{k} 个成员）" if k > 1 else ""))
@@ -268,7 +473,7 @@ def group(g: M.Graph, cfg: dict) -> dict:
         metrics: dict = {"cells": {}}
         if kind == "read":
             groups: dict[str, list[M.Node]] = collections.defaultdict(list)
-            for m in members:
+            for m in live:
                 groups[_cell(m) or "-"].append(m)
             for c, ms in sorted(groups.items()):
                 row = {k: _mean([m.metrics.get(k) for m in ms]) for k in READ_KEYS}
@@ -293,29 +498,56 @@ def group(g: M.Graph, cfg: dict) -> dict:
                     arms.append(a)
         splits = sorted({m.partition.get("split") for m in members if m.partition.get("split")})
         split_txt = SPLIT_LABEL.get(splits[0], "") if len(splits) == 1 else ""
-        if kind == "qset":
-            rng = members[0].partition.get("range") or "all"
-            title_bits = [f"{split_txt}题集", "全部题" if rng == "all" else f"题范围 {rng}"]
+        rep = _best(members)
+        rep_sig = signer.memo.get(rep.id) if signed else None
+        if signed:
+            title_bits = sig_title(key).split(" · ")
+            in_keys = [key_of_node[i] for i in (rep_sig or {}).get("input_nodes", []) if i in key_of_node]
+            setting = SG.setting_rows(rep, rep_sig, [sig_title(k) for k in dict.fromkeys(in_keys)
+                                                     if k.startswith("sig:")])
         else:
-            title_bits = [f"{split_txt}{KIND_LABEL.get(kind, kind)} {_tag(key)}".strip()]
-        if _arms_text(arms):
-            title_bits.append(_arms_text(arms))
-        if seeds_all:
-            title_bits.append(_seed_text(seeds_all))
+            if kind == "qset":
+                rng = members[0].partition.get("range") or "all"
+                title_bits = [f"{split_txt}题集", "全部题" if rng == "all" else f"题范围 {rng}"]
+            else:
+                title_bits = [f"{split_txt}{KIND_LABEL.get(kind, kind)} {_tag(key)}".strip()]
+            if _arms_text(arms):
+                title_bits.append(_arms_text(arms))
+            if seeds_all:
+                title_bits.append(_seed_text(seeds_all))
+            if kind in SG.SIGNED_KINDS:
+                title_bits.append("设置未读到")
+            setting = SG.setting_rows(rep, None, [])
         prods = list({a.id: a for m in members for a in producers.get(m.id, [])}.values())
         stage = ROUTED_STAGE if kind == "answers" and any(m.id in routed for m in members) else STAGE.get(kind, 6)
         notes = list(dict.fromkeys(x.get("source") for m in members for x in m.notes if x.get("source")))
+        scripts = scripts_of(members, producers, cfg)
+        bits_of[eid] = title_bits
+        if rep_sig:
+            in_eids = ["e_" + M.h(["experiment", key_of_node[i]]) for i in rep_sig.get("input_nodes", [])
+                       if i in key_of_node]
+            fields_of[eid] = dict(rep_sig.get("fields") or {}, inputs=sorted(set(in_eids)) or None)
         exps.append({
-            "id": eid, "kind": kind, "key": key, "stage": stage, "title": " · ".join(title_bits),
-            "what": _what(kind, members, prods, key), "members": [m.id for m in members],
+            "id": eid, "kind": kind, "key": key, "_pathkey": key_of(rep, cfg), "stage": stage, "title": " · ".join(title_bits),
+            "what": _what(kind, members, prods, key, scripts), "scripts": scripts, "members": [m.id for m in members],
             "coverage": {"cells": cov, "extra": [dict(cell=c, **row) for c, row in sorted(extra.items())],
                          "missing": missing, "per_cell": per_cell},
-            "done": done, "total": total, "status": _status(members),
+            "done": done, "total": total, "status": _status(live or members),
+            "setting": setting, "setting_complete": signed if kind in SG.SIGNED_KINDS else None, "member_marks": marks,
             "time": {"start": times_s[0] if times_s else None, "end": times_e[-1] if times_e else None},
             "machines": sorted({m.machine for m in members if m.machine}),
             "metrics": metrics, "issues": issues, "notes": len(notes),
             "attachments": att[:MAX_ATTACH], "attachments_total": len(att),
         })
+    # stage by stage, so that the experiments made from an input see its final (unique) title
+    for stage in sorted({e["stage"] for e in exps}):
+        part = [e for e in exps if e["stage"] == stage]
+        _sig_disambiguate(part, bits_of, fields_of)
+        _unique_titles(part, bits_of)
+        for e in part:
+            bits_of[e["id"]] = e["title"].split(" · ")
+    for e in exps:
+        e.pop("_pathkey", None)
 
     acc: dict[tuple, dict] = {}
     for aid in sorted(g.arrows):

@@ -26,6 +26,7 @@ import os
 import re
 
 from . import model as M
+from . import settings as S
 from .attpatt import Adapter
 from .attpatt import load as load_adapter
 from .names import Vocab, seed_in, tag_base
@@ -213,6 +214,10 @@ class Scanner:
         self.routing_index: dict[tuple, str] = {}
         self.routing_by_stem: dict[str, str] = {}
         self.probe_by_dir: dict[str, list[str]] = collections.defaultdict(list)
+        sch = cfg.get("scheduler") or {}
+        aroot = os.environ.get("ATTPATT_ROOT") or sch.get("attpatt_root")
+        launcher = sch.get("model_table") or sch.get("generate_launcher")     # the per-model sampling table
+        self.model_table = S.launcher_sampling(os.path.join(aroot, launcher) if aroot and launcher else None, launcher)
 
     # ------------------------------------------------------------------ helpers
     def running(self, abs_path: str) -> bool:
@@ -300,6 +305,7 @@ class Scanner:
             kids = set(self.tree.dirs[rel])
             if "assign.json" in kids and ("arms.txt" in kids or "routed.log" in kids):
                 self.routed.append({"rel": rel})
+                self.claim(rel)                 # its shard directories are this routed run, not an old-layout run
                 continue
             if not ({"arms.txt", "census.parquet"} & kids) or rel.count("/") < 2:
                 continue
@@ -366,7 +372,8 @@ class Scanner:
                       machine=machine, paths=[rel] + ([census] if census in self.tree.files else []), size=size,
                       created=log_iso(timing.get("start"), self.tz) or iso(first_t),
                       updated=iso(self.mtime(census)) or iso(last_t), status=status, metrics=metrics, issues=issues,
-                      group=M.h(["answers", _base(_parent(run_rel)), model, dataset, split, base]))
+                      group=M.h(["answers", _base(_parent(run_rel)), model, dataset, split, base]),
+                      setting=S.answers_fields(abs_dir, self.tree.root, arms, f"{rel}/arms.txt", self.model_table))
         self.g.add_node(node)
         unit = f"attpatt-{st.get('decode') or 'sample'}-{model}-{suite}" + ("" if tag == "plain" else f"-{tag}")
         self.g.add_arrow(M.Arrow(id=aid, type="generate", inputs=[q], outputs=[nid], params=params,
@@ -418,6 +425,7 @@ class Scanner:
             issues.append("kept in a failed-history directory")
         first_t, last_t, size = self.span(rel)
         self.claim(rel)
+        pset = S.prefill_fields(self.tree.abs(rel), self.tree.root, logs)
         if "__" in name:
             suite_rel = name.replace("__", "/")
             inputs = self.answers_by_suite.get(suite_rel)
@@ -434,7 +442,7 @@ class Scanner:
             self.g.add_node(M.Node(id=nid, kind="prefill", label=name, partition=part, arms=list(src.arms),
                                    machine=self.machine, paths=[rel], size=size, created=iso(first_t), updated=iso(last_t),
                                    status=status, metrics=metrics, issues=issues,
-                                   group=M.h(["prefill", src.group])))
+                                   group=M.h(["prefill", src.group]), setting=pset))
             self.g.add_arrow(M.Arrow(id=aid, type="prefill", inputs=list(inputs), outputs=[nid], params=params,
                                      script="prefix rescore (answer prefill)", status="ok" if status == "ok" else status))
             self.prefill_by_rel[rel] = nid
@@ -453,7 +461,7 @@ class Scanner:
             self.g.add_node(M.Node(id=nid, kind="ptail", label=rel, partition=part, machine=self.machine, paths=[rel],
                                    size=size, created=iso(first_t), updated=iso(last_t), status=status,
                                    metrics={"rescore_files": len(rows)}, issues=issues,
-                                   group=M.h(["ptail", top])))
+                                   group=M.h(["ptail", top]), setting=pset))
             self.g.add_arrow(M.Arrow(id=aid, type="ptail", inputs=[q], outputs=[nid], params={"dir": rel},
                                      script="prompt features (prefill of the prompt)", edge_source="convention",
                                      status="ok" if status == "ok" else status))
@@ -553,6 +561,7 @@ class Scanner:
         if rparams["tau"] == "inf":
             issues.append("tau = inf: never inserts")
         prefix = self.route_prefix(stem, model)
+        rset = S.route_fields(d, prefix, rel)
         router_label = f"router {prefix or 'frozen'} · {model or '?'} · {dataset or '?'}"
         mt = self.mtime(rel)
         if rid not in self.g.nodes:
@@ -560,7 +569,7 @@ class Scanner:
             self.g.add_node(M.Node(id=rid, kind="router", label=router_label, partition=rpart,
                                    arms=list(d.get("candidates") or []), machine=self.copied.get(rel.split("/")[0], self.machine),
                                    paths=[rel], created=iso(mt), updated=iso(mt), metrics=metrics, issues=issues,
-                                   group=M.h(["router", model, dataset, prefix])))
+                                   group=M.h(["router", model, dataset, prefix]), setting=rset))
             self.g.add_arrow(M.Arrow(id=ra, type="train_router", inputs=train, outputs=[rid], params=rparams,
                                      script="prefix router (fit on training prefill)"))
             self.g.add_event(iso(mt), "node", rid, router_label)
@@ -583,7 +592,7 @@ class Scanner:
                                machine=self.copied.get(rel.split("/")[0], self.machine), paths=paths, created=iso(mt),
                                updated=iso(mt), metrics={"questions": len(choices), "insert_share": _mean(ins)},
                                group=M.h(["routing", rid]),
-                               issues=[]))
+                               issues=[], setting=rset))
         self.g.add_arrow(M.Arrow(id=ta, type="route", inputs=inputs, outputs=[tid], params={"stem": stem},
                                  script="prefix router (route test questions)"))
         self.g.add_event(iso(mt), "node", tid, stem)
@@ -653,7 +662,8 @@ class Scanner:
         self.g.add_node(M.Node(id=nid, kind="read", label=stem, partition=part, machine=self.copied.get(rel.split("/")[0], self.machine),
                                paths=[rel], size=self.tree.files[rel][0], created=iso(mt), updated=iso(mt), status=status,
                                metrics=metrics, issues=issues, arms=list(self.g.nodes[router].arms) if router else [],
-                               group=M.h(["read", router or prefix, model, dataset])))
+                               group=M.h(["read", router or prefix, model, dataset]),
+                               setting=S.read_fields(d, prefix, rel)))
         if aid:
             weakest = "convention" if "convention" in sources.values() else "structural"
             a = M.Arrow(id=aid, type="read", inputs=sorted(inputs), outputs=[nid], params={"stem": stem},
@@ -695,7 +705,9 @@ class Scanner:
             self.g.add_node(M.Node(id=nid, kind="answers", label=f"{run}/{suite}", partition=part, arms=sorted(arms),
                                    machine=self.machine, paths=[rel], size=size, created=iso(first_t), updated=iso(last_t),
                                    status=status, metrics={"routed_pairs": pairs} if pairs is not None else {},
-                                   issues=issues, group=M.h(["routed", model, dataset, prefix])))
+                                   issues=issues, group=M.h(["routed", model, dataset, prefix]),
+                                   setting=S.answers_fields(self.tree.abs(rel), self.tree.root, arms, f"{rel}/arms.txt",
+                                                            self.model_table, (self.tree.abs(run_rel),))))
             self.g.add_arrow(M.Arrow(id=aid, type="generate_routed", inputs=inputs, outputs=[nid], params={"dir": rel},
                                      script="routed test run", edge_source="convention",
                                      status="running" if status == "running" else "ok"))
@@ -795,10 +807,14 @@ class Scanner:
             aid = M.arrow_id("generate", [q], {"dir": key}, part)
             nid = M.output_id(aid, "answers")
             first_t, last_t, size = self.span(parent)
+            arms_rel = f"{parent}/arms.txt"
+            arms_txt = _read_text(self.tree.abs(arms_rel)) if arms_rel in self.tree.files else ""
+            setting = S.answers_fields(self.tree.abs(rels[0]), self.tree.root,
+                                       self.ad.parse_arms(arms_txt) if arms_txt else {}, arms_rel, self.model_table)
             self.g.add_node(M.Node(id=nid, kind="answers", label=key, partition=part, machine=self.machine,
                                    paths=list(rels), created=iso(first_t), updated=iso(last_t), status="legacy",
                                    metrics={"shards": len(rels)}, issues=["LightEval shard layout: details only, no census"],
-                                   group=M.h(["answers", parent.split("/")[0], model, dataset, split])))
+                                   group=M.h(["answers", parent.split("/")[0], model, dataset, split]), setting=setting))
             self.g.add_arrow(M.Arrow(id=aid, type="generate", inputs=[q], outputs=[nid], params={"dir": key},
                                      script="LightEval run (old layout)"))
             self.g.add_event(iso(last_t), "node", nid, key)
@@ -827,6 +843,10 @@ class Scanner:
         name = _base(rel)
         model, _suite, dataset, split = self.cell_of(name)
         self.claim(rel)
+        names = [model, dataset, _suite] + list((self.cfg.get("models") or {}).get(model, []) or [])
+        names += [s for s, v in (self.cfg.get("suites") or {}).items() if (v or {}).get("dataset") == dataset]
+        jset = S.json_fields(d, S.name_without_cell(name[:-5] if name.endswith(".json") else name,
+                                                    [x for x in names if x], _base(_parent(rel))), rel)
         if self.is_probe(d):
             inputs = []
             for v in d["cells"].values():
@@ -853,7 +873,7 @@ class Scanner:
             nid = M.output_id(aid, "probe")
             self.g.add_node(M.Node(id=nid, kind="probe", label=rel, partition=part, machine=self.machine,
                                    paths=[rel], size=size, created=iso(mt), updated=iso(mt), metrics=metrics,
-                                   group=M.h(["probe", _parent(rel)])))
+                                   group=M.h(["probe", _parent(rel)]), setting=jset))
             if inputs:
                 self.g.add_arrow(M.Arrow(id=aid, type="probe", inputs=inputs, outputs=[nid], params={"file": rel},
                                          script=f"probe ({name})"))
@@ -879,7 +899,7 @@ class Scanner:
         self.g.add_node(M.Node(id=nid, kind=kind, label=rel, partition=M.partition(model, dataset, split or (
             "train" if kind == "screen" else None), [], "all"), machine=self.machine, paths=[rel], size=size,
             created=iso(mt), updated=iso(mt), metrics=metrics, issues=issues,
-            group=M.h([kind, _parent(rel), model, dataset])))
+            group=M.h([kind, _parent(rel), model, dataset]), setting=jset if kind == "screen" else {}))
         self.g.add_event(iso(mt), "node", nid, rel)
 
     def scan_parquet(self) -> None:
