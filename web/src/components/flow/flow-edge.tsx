@@ -1,37 +1,49 @@
 "use client";
 
 import { memo } from "react";
-import { BaseEdge, getBezierPath, type Edge, type EdgeProps } from "@xyflow/react";
+import { BaseEdge, EdgeLabelRenderer, getBezierPath, useViewportStore as useRF, type Edge, type EdgeProps } from "@xyflow/react";
 import type { EdgeSource } from "@/lib/types";
 import { EDGE_DASH } from "@/lib/graph/palette";
+import { flowStore, useEdgeFlags } from "@/lib/graph/store";
+import { cn } from "@/lib/utils";
 
 export interface FlowEdgeData extends Record<string, unknown> {
   edgeSource: EdgeSource;
   running: boolean;
-  hi: boolean;
-  dim: boolean;
-  future: boolean;
   count: number;
+  label: string;
 }
 export type FlowEdgeType = Edge<FlowEdgeData, "flow">;
 
+export const LABEL_ZOOM = 0.6;
+
 function FlowEdgeImpl({ id, sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition, data }: EdgeProps<FlowEdgeType>) {
-  const [path] = getBezierPath({ sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition, curvature: 0.35 });
+  const [path, lx, ly] = getBezierPath({ sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition, curvature: 0.3 });
   const d = data!;
-  const stroke = d.hi ? "var(--edge-hi)" : d.running ? "var(--st-running)" : "var(--edge)";
-  const opacity = d.future ? 0 : d.dim ? 0.12 : d.hi ? 1 : 0.7;
-  const width = d.hi ? 1.9 : Math.min(2.2, 1 + Math.log2(Math.max(1, d.count)) * 0.25);
+  const f = useEdgeFlags(id);
+  const near = useRF((s) => s.transform[2] >= LABEL_ZOOM);
+  const on = f.hi || f.selected;
+  const stroke = on ? "var(--edge-hi)" : d.running ? "var(--st-running)" : "var(--edge)";
+  const width = on ? 2 : Math.min(2.4, 1 + Math.log2(Math.max(1, d.count)) * 0.25);
+  // off-chain edges fade through the canvas attribute (globals.css), not through their own props
   return (
-    <BaseEdge
-      id={id}
-      path={path}
-      className={d.running ? "edge-running" : undefined}
-      style={{
-        stroke, strokeWidth: width, opacity, strokeDasharray: d.running ? undefined : EDGE_DASH[d.edgeSource],
-        transition: "opacity 300ms, stroke 200ms",
-      }}
-      interactionWidth={0}
-    />
+    <>
+      <BaseEdge
+        id={id}
+        path={path}
+        className={cn("xedge", on && "xedge-on", d.running && "edge-running")}
+        style={{ stroke, strokeWidth: width, strokeDasharray: d.running ? undefined : EDGE_DASH[d.edgeSource] }}
+        interactionWidth={14}
+      />
+      {near && (
+        <EdgeLabelRenderer>
+          <div className="xedge-label nodrag nopan absolute" data-hi={on ? "1" : "0"} data-testid="edge-label"
+               data-edge={id} onClick={() => flowStore.getState().selectEdge(id)} style={{ transform: `translate(-50%, -50%) translate(${lx}px, ${ly}px)` }}>
+            {d.label}
+          </div>
+        </EdgeLabelRenderer>
+      )}
+    </>
   );
 }
 

@@ -194,13 +194,68 @@
   }
 }
 
-/* semantic zoom: far away a card keeps only its colour, icon and number */
-[data-zoom="far"] .zoom-detail {
+/* cards: state changes are CSS transitions (no per-card animation library) */
+.xcard {
+  transition: opacity 220ms ease, transform 220ms ease, box-shadow 160ms ease, border-color 160ms ease;
+}
+/* fading: one attribute on the canvas (data-sel / data-hl, set from the store without a React render) */
+[data-sel="1"] .xcard:not([data-on="1"]),
+[data-hl="1"] .xcard:not([data-lit="1"]) {
+  opacity: 0.28;
+}
+.xedge {
+  opacity: 0.7;
+  transition: opacity 220ms;
+}
+.xedge-on {
+  opacity: 1;
+}
+[data-sel="1"] .xedge:not(.xedge-on) {
+  opacity: 0.12;
+}
+[data-sel="1"] .xedge-label:not([data-hi="1"]) {
   display: none;
 }
-[data-zoom="far"] .zoom-big {
-  font-size: 22px;
-  line-height: 1.1;
+[data-far="1"] .xcard,
+[data-far="1"] .xedge {
+  transition: none;
+}
+.xcard[data-future="1"] {
+  opacity: 0;
+  transform: scale(0.94);
+}
+/* coverage grid cells */
+.gcell {
+  border-radius: 2px;
+  border: 1px solid color-mix(in oklch, var(--muted-foreground) 45%, transparent);
+}
+.gcell[data-state="none"] {
+  border-style: dashed;
+  border-color: color-mix(in oklch, var(--muted-foreground) 35%, transparent);
+}
+.gcell[data-state="partial"],
+.gcell[data-state="running"] {
+  background-image: repeating-linear-gradient(135deg, var(--gc) 0 2px, transparent 2px 4px);
+}
+.gcell[data-state="failed"] {
+  border: 1.5px solid var(--st-failed);
+}
+/* edge labels (zoom >= 0.6) */
+.xedge-label {
+  pointer-events: all;
+  font-size: 10.5px;
+  line-height: 1;
+  padding: 2px 5px;
+  border-radius: 4px;
+  border: 1px solid var(--border);
+  background: var(--card);
+  color: var(--muted-foreground);
+  white-space: nowrap;
+  cursor: pointer;
+}
+.xedge-label[data-hi="1"] {
+  color: var(--foreground);
+  border-color: var(--edge-hi);
 }
 
 /* foreign / legacy hatch */

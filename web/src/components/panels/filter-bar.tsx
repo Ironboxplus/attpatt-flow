@@ -1,6 +1,6 @@
 "use client";
 
-import { SlidersHorizontal, X } from "lucide-react";
+import { FileText, SlidersHorizontal, X } from "lucide-react";
 import type { Kind } from "@/lib/types";
 import type { Filter } from "@/lib/graph/filter";
 import { KIND_LABEL, KIND_ORDER, kindColor, type Theme } from "@/lib/graph/palette";
@@ -8,6 +8,7 @@ import { datasetLabel } from "@/lib/graph/cells";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Button } from "@/components/ui/button";
+import { Toggle } from "@/components/ui/toggle";
 import { KIND_ICON } from "@/components/flow/icons";
 import { cn } from "@/lib/utils";
 
@@ -36,18 +37,23 @@ export interface FilterOptions {
   machines: string[];
 }
 
-export function FilterBar({ filter, setFilter, scope, setScope, options, theme, shown, total }: {
+export function FilterBar({ filter, setFilter, scope, setScope, showReports, setShowReports, options, theme, shown, members, total }: {
   filter: Filter; setFilter: (f: Filter) => void; scope: "cells" | "all"; setScope: (s: "cells" | "all") => void;
-  options: FilterOptions; theme: Theme; shown: number; total: number;
+  showReports: boolean; setShowReports: (v: boolean) => void;
+  options: FilterOptions; theme: Theme; shown: number; members: number; total: number;
 }) {
   const active = filter.models.length + filter.datasets.length + filter.splits.length + filter.kinds.length + filter.machines.length > 0;
   return (
     <div className="scrollbar-thin flex h-11 items-center gap-4 overflow-x-auto border-b px-4" role="toolbar" aria-label="筛选">
       <ToggleGroup type="single" variant="outline" size="sm" spacing={0} value={scope}
                    onValueChange={(v) => v && setScope(v as "cells" | "all")} aria-label="范围" data-testid="scope">
-        <ToggleGroupItem value="cells" className={ITEM}>只看单元</ToggleGroupItem>
-        <ToggleGroupItem value="all" className={ITEM}>全部</ToggleGroupItem>
+        <ToggleGroupItem value="cells" className={ITEM}>只看单元内实验</ToggleGroupItem>
+        <ToggleGroupItem value="all" className={ITEM}>全部实验</ToggleGroupItem>
       </ToggleGroup>
+      <Toggle variant="outline" size="sm" pressed={showReports} onPressedChange={setShowReports} className={ITEM} data-testid="show-reports"
+              aria-label="显示报告">
+        <FileText />显示报告
+      </Toggle>
       <Seg label="模型" values={options.models} value={filter.models} onChange={(v) => setFilter({ ...filter, models: v })} testid="f-model" />
       <Seg label="数据集" values={options.datasets} value={filter.datasets} format={datasetLabel}
            onChange={(v) => setFilter({ ...filter, datasets: v })} testid="f-dataset" />
@@ -62,7 +68,7 @@ export function FilterBar({ filter, setFilter, scope, setScope, options, theme, 
         <PopoverContent align="start" className="w-56 p-1.5">
           <ToggleGroup type="multiple" orientation="vertical" spacing={0} value={filter.kinds}
                        onValueChange={(v) => setFilter({ ...filter, kinds: v as Kind[] })} className="w-full">
-            {KIND_ORDER.map((k) => {
+            {KIND_ORDER.filter((k) => k !== "report" && k !== "note").map((k) => {
               const Icon = KIND_ICON[k];
               return (
                 <ToggleGroupItem key={k} value={k} className={cn(ITEM, "justify-start gap-2 rounded-md!")}>
@@ -79,7 +85,7 @@ export function FilterBar({ filter, setFilter, scope, setScope, options, theme, 
         </Button>
       )}
       <span className="ml-auto shrink-0 font-mono text-[11px] text-muted-foreground" data-testid="shown">
-        显示 {shown} / {total} 个节点
+        {shown} 张卡片 · {members} 个数据节点 · 共 {total} 个实验
       </span>
     </div>
   );

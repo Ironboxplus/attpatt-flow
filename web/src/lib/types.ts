@@ -99,17 +99,106 @@ export interface Cell {
   notes: { source: string; time: string | null; title: string }[];
 }
 
+export interface CoverageRow {
+  seeds_ok: number;
+  seeds_partial: number;
+  seeds_failed: number;
+  seeds_running: number;
+  seeds: number[];
+}
+
+export interface ReadCell {
+  router_value: number | null;
+  router_minus_fixed: number | null;
+  fixed_value: number | null;
+  insert_share: number | null;
+  seeds: number[];
+  n: number;
+}
+
+// one card = one experiment across models x datasets x seeds (backend/flowgraph/experiments.py)
+export interface Experiment {
+  id: string;
+  kind: Kind;
+  key: string;
+  stage: number;
+  title: string;
+  what: string;
+  members: string[];
+  coverage: { cells: Record<string, CoverageRow>; extra: (CoverageRow & { cell: string })[]; missing: string[]; per_cell: boolean };
+  done: number;
+  total: number;
+  status: Status;
+  time: { start: string | null; end: string | null };
+  machines: string[];
+  metrics: { cells: Record<string, ReadCell> };
+  issues: string[];
+  notes: number;
+  attachments: string[];
+  attachments_total: number;
+}
+
+export interface ExpEdge {
+  id: string;
+  source: string;
+  target: string;
+  types: string[];
+  count: number;
+  arrows: string[];
+  edge_source: EdgeSource;
+  label: string;
+}
+
 export interface GraphDoc {
   schema: number;
   nodes: GNode[];
   arrows: GArrow[];
   events: GEvent[];
+  experiments?: Experiment[];
+  experiment_edges?: ExpEdge[];
   cells: Cell[];
   unclassified: { id: string; label: string; issues: string[]; paths: string[] }[];
   vocab: { models: string[]; datasets: string[]; kinds: Kind[]; arrow_types: string[]; statuses: Status[] };
   meta?: Record<string, unknown>;
   sharded?: boolean;
   shards?: { file: string; model: string; dataset: string; nodes: number; arrows: number }[];
+}
+
+// data cards (backend/flowgraph/datacard.py): HF /statistics field names
+export interface Histogram { hist: number[]; bin_edges: number[] }
+export interface ColumnStats {
+  nan_count?: number;
+  nan_proportion?: number;
+  min?: number | null;
+  max?: number | null;
+  mean?: number | null;
+  median?: number | null;
+  std?: number | null;
+  histogram?: Histogram | null;
+  n_unique?: number;
+  frequencies?: Record<string, number>;
+}
+export interface ColumnInfo {
+  column_name: string;
+  column_type: "int" | "float" | "bool" | "string_label" | "string_text" | "list" | "class_label" | "datetime";
+  column_statistics: ColumnStats;
+}
+export interface DataCard {
+  id: string;
+  kind: Kind;
+  label: string | null;
+  files: { path: string; format: string; rows: number | null; bytes: number; mtime: string }[];
+  files_total: number;
+  statistics: { num_examples: number; partial: boolean; statistics: ColumnInfo[]; skipped_columns?: string[] } | null;
+  sample: Record<string, unknown>[];
+  analysis: Record<string, unknown>;
+  issues: string[];
+}
+export interface ExpCard {
+  id: string;
+  kind: Kind;
+  cells: Record<string, Record<string, unknown> & { members: string[]; seeds: number[]; rows: number }>;
+  rows: (Record<string, unknown> & { id: string; cell: string; seeds: number[] })[];
 }
 
 export interface RunStatus {

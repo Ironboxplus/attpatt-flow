@@ -1,5 +1,5 @@
 {
- "bytes": 613076,
+ "bytes": 681709,
  "counts": {
   "arrows": 481,
   "by_edge_source": {
@@ -31,6 +31,8 @@
   "nodes": 525,
   "unclassified": 3
  },
+ "experiment_cards": 18,
+ "experiments": 22,
  "generated": "2026-01-10T00:00:00Z",
  "graph_meta": {
   "cell_notes": {

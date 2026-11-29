@@ -1,5 +1,6 @@
 // Loading the snapshot: static files under /data (default) or the flowgraph API (NEXT_PUBLIC_FLOWGRAPH_API).
-import type { GArrow, GNode, GraphDoc, RunStatus } from "../types";
+import type { DataCard, ExpCard, GArrow, GNode, GraphDoc, RunStatus } from "../types";
+import { singletonExperiments } from "./xview";
 
 export function mergeShards(doc: GraphDoc, shards: { nodes: GNode[]; arrows: GArrow[] }[]): GraphDoc {
   const nodes = new Map(doc.nodes.map((n) => [n.id, n]));
@@ -23,10 +24,11 @@ export function normalizeDoc(doc: GraphDoc): GraphDoc {
     metrics: n.metrics ?? {},
   }));
   const arrows = doc.arrows.map((a) => ({ ...a, inputs: a.inputs ?? [], outputs: a.outputs ?? [], params: a.params ?? {} }));
-  return { ...doc, nodes, arrows, events: doc.events ?? [], cells: doc.cells ?? [], unclassified: doc.unclassified ?? [] };
+  const fixed = { ...doc, nodes, arrows, events: doc.events ?? [], cells: doc.cells ?? [], unclassified: doc.unclassified ?? [] };
+  return { ...fixed, experiments: doc.experiments ?? singletonExperiments(fixed), experiment_edges: doc.experiment_edges ?? [] };
 }
 
-const API =process.env.NEXT_PUBLIC_FLOWGRAPH_API ?? "";
+const API = process.env.NEXT_PUBLIC_FLOWGRAPH_API ?? "";
 const BASE = process.env.NEXT_PUBLIC_FLOWGRAPH_DATA ?? "/data";
 
 async function json<T>(url: string): Promise<T> {
@@ -53,4 +55,27 @@ export async function loadStatus(): Promise<RunStatus | null> {
   } catch {
     return null;
   }
+}
+
+// which nodes have a card (cards/index.json), fetched once
+let indexPromise: Promise<Set<string>> | null = null;
+
+export function loadCardIndex(): Promise<Set<string>> {
+  indexPromise ??= fetch(`${BASE}/cards/index.json`, { cache: "no-store" })
+    .then((r) => (r.ok ? (r.json() as Promise<{ nodes?: Record<string, unknown> }>) : { nodes: {} }))
+    .then((d) => new Set(Object.keys(d.nodes ?? {}))).catch(() => new Set<string>());
+  return indexPromise;
+}
+
+// data cards are fetched when a side panel needs them, once per id
+const cardCache = new Map<string, Promise<DataCard | ExpCard | null>>();
+
+export function loadCard<T extends DataCard | ExpCard>(id: string): Promise<T | null> {
+  let p = cardCache.get(id);
+  if (!p) {
+    p = fetch(`${BASE}/cards/${encodeURIComponent(id)}.json`, { cache: "no-store" })
+      .then((r) => (r.ok ? (r.json() as Promise<DataCard | ExpCard>) : null)).catch(() => null);
+    cardCache.set(id, p);
+  }
+  return p as Promise<T | null>;
 }

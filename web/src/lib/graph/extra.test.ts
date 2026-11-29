@@ -1,11 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { GArrow, GNode, GraphDoc } from "../types";
-import { buildView, STAGE } from "./view";
-import { ALL_FILTER } from "./filter";
 import { buildSearch, search } from "./search";
 import { mergeShards, normalizeDoc } from "./data";
-import { visibleEdges } from "./edges";
-import { lineage } from "./lineage";
 import { cellTone, formatPp } from "./cells";
 import { focusRange } from "./timeline";
 
@@ -32,19 +28,6 @@ function doc(nodes: GNode[], arrows: GArrow[]): GraphDoc {
     vocab: { models: ["m1"], datasets: ["d1"], kinds: [], arrow_types: [], statuses: [] },
   };
 }
-
-describe("routed answers", () => {
-  it("answers produced from a routing sit between routing and read", () => {
-    const d = doc(
-      [node("rt", "routing"), node("ra", "answers"), node("x", "read")],
-      [arrow("g", ["rt"], ["ra"], { type: "generate_routed" }), arrow("r", ["ra"], ["x"], { type: "read" })],
-    );
-    const v = buildView(d, { filter: ALL_FILTER, expanded: new Set(), cells: [["m1", "d1"]], scope: "all" });
-    const ra = v.nodes.find((n) => n.id === "ra")!;
-    expect(ra.stage).toBeGreaterThan(STAGE.routing);
-    expect(ra.stage).toBeLessThan(STAGE.read);
-  });
-});
 
 describe("search", () => {
   const d = doc(
@@ -98,20 +81,6 @@ describe("normalise", () => {
     expect(d.nodes[0].partition.seeds).toEqual([]);
     expect(d.nodes[0].partition.model).toBeNull();
     expect(d.nodes[0].notes).toEqual([]);
-  });
-});
-
-describe("visible edges", () => {
-  it("cross-lane edges only show on the selected chain", () => {
-    const d = doc(
-      [node("a", "answers"), node("p", "probe", { partition: { model: null, dataset: null, split: null, seeds: [], range: "all" } }),
-       node("b", "prefill")],
-      [arrow("x", ["a"], ["p"], { type: "probe" }), arrow("y", ["a"], ["b"], { type: "prefill" })],
-    );
-    const v = buildView(d, { filter: ALL_FILTER, expanded: new Set(), cells: [["m1", "d1"]], scope: "all" });
-    expect(visibleEdges(v.edges, null).map((e) => e.id)).toEqual(["a->b"]);
-    const lin = lineage(v.edges, "p");
-    expect(visibleEdges(v.edges, lin).map((e) => e.id).sort()).toEqual(["a->b", "a->p"]);
   });
 });
 

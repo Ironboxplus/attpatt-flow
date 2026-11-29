@@ -1,92 +1,77 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  Background, BackgroundVariant, Controls, MiniMap, ReactFlow, ReactFlowProvider, useReactFlow, useViewportStore,
+  Background, BackgroundVariant, Controls, MiniMap, ReactFlow, ReactFlowProvider, useReactFlow, useViewportStore as useRF,
   ViewportPortal, type Node,
 } from "@xyflow/react";
 import { LoaderCircle } from "lucide-react";
-import type { Cell } from "@/lib/types";
-import type { View } from "@/lib/graph/view";
-import type { Placement } from "@/lib/graph/layout";
-import { NODE_W, nodeHeight } from "@/lib/graph/layout";
-import { visibleEdges } from "@/lib/graph/edges";
+import type { XView } from "@/lib/graph/xview";
+import type { Placement } from "@/lib/graph/xlayout";
+import { sizeOf } from "@/lib/graph/xlayout";
 import { kindColor, type Theme } from "@/lib/graph/palette";
-import { DataNode, type DataNodeType } from "./data-node";
-import { LaneNode, type LaneNodeType } from "./lane-node";
+import { canvasFlags, flowStore } from "@/lib/graph/store";
+import { ExpNode, MemberNode, type XNodeType } from "./exp-node";
 import { FlowEdge, type FlowEdgeType } from "./flow-edge";
 
-const nodeTypes = { data: DataNode, lane: LaneNode };
+const nodeTypes = { exp: ExpNode, member: MemberNode };
 const edgeTypes = { flow: FlowEdge };
 
 const STAGE_TITLES: [number, string][] = [
   [0, "题集"], [1, "回答"], [2, "预填充 · 特征"], [3, "筛选 · router · 探针"], [4, "路由决定"], [4.5, "按路由生成的回答"],
-  [5, "读数"], [6, "报告 · 日志"],
+  [5, "读数"], [6, "其他 · 报告"],
 ];
 
 export interface CanvasProps {
-  view: View;
+  view: XView;
   placement: Placement | null;
-  cells: Cell[];
+  layingOut: boolean;
   theme: Theme;
-  selected: string | null;
-  chain: { up: Set<string>; down: Set<string>; edges: Set<string> } | null;
-  future: Set<string> | null;
-  focusLane: string | null;
+  models: string[];
+  datasets: string[];
   focusNode: { id: string; nonce: number } | null;
   onSelect: (id: string | null) => void;
-  onToggleStack: (id: string) => void;
+  onSelectEdge: (id: string) => void;
+  onToggle: (id: string) => void;
 }
 
-function ZoomWatcher({ onFar }: { onFar: (far: boolean) => void }) {
-  const far = useViewportStore((s) => s.transform[2] < 0.5);
-  useEffect(() => onFar(far), [far, onFar]);
-  return null;
-}
-
-function Camera({ placement, focusLane, focusNode, layoutKey }: {
-  placement: Placement | null; focusLane: string | null; focusNode: { id: string; nonce: number } | null; layoutKey: string;
-}) {
+function Camera({ placement, focusNode, layoutKey }: { placement: Placement | null; focusNode: CanvasProps["focusNode"]; layoutKey: string }) {
   const rf = useReactFlow();
-  const width = useViewportStore((s) => s.width);
-  const height = useViewportStore((s) => s.height);
+  const width = useRF((s) => s.width);
   const fitted = useRef<string>("");
   useEffect(() => {
-    if (!placement || !width) return;
-    if (focusLane) {
-      const l = placement.lanes.find((x) => x.id === focusLane);
-      if (l) {
-        // whole lane when it fits at a readable zoom, else its top-left part at zoom 0.7
-        const zoom = Math.max(0.7, Math.min(1, (width - 48) / (l.width + 24), (height - 48) / (l.height + 24)));
-        rf.setViewport({ x: 24, y: 24 - l.y * zoom, zoom }, { duration: 500 });
-        fitted.current = layoutKey;
-        return;
-      }
-    }
-    if (fitted.current === layoutKey) return;
+    if (!placement || !width || fitted.current === layoutKey) return;
+    const first = fitted.current === "";
     fitted.current = layoutKey;
-    // fit to width and start at the top: the first lanes are readable, the rest is a scroll away
-    const total = placement.lanes[0]?.width ?? 1000;
-    const zoom = Math.max(0.72, Math.min(1, (width - 48) / (total + 24)));
-    rf.setViewport({ x: 24, y: 56, zoom }, { duration: 300 });
-  }, [placement, focusLane, layoutKey, rf, width, height]);
+    if (!first) return;                              // later layouts keep the camera (expanding moves cards, not the view)
+    // wide enough to read titles and edge labels (>= 0.62); the rest of the flow is a pan to the right
+    const zoom = Math.max(0.62, Math.min(0.9, (width - 64) / Math.max(1, placement.width)));
+    rf.setViewport({ x: 16, y: 8, zoom }, { duration: 250 });
+  }, [placement, layoutKey, rf, width]);
   useEffect(() => {
     if (!focusNode || !placement) return;
     const p = placement.positions[focusNode.id];
     if (!p) return;
-    rf.setCenter(p.x + NODE_W / 2, p.y + 30, { zoom: Math.max(rf.getZoom(), 0.95), duration: 500 });
+    rf.setCenter(p.x + 140, p.y + 50, { zoom: Math.max(rf.getZoom(), 0.9), duration: 450 });
   }, [focusNode, placement, rf]);
   return null;
 }
 
+// far out (hundreds of cards on screen) the fade is instant: 474 opacity transitions cost ~70 ms per click (perf.spec)
+export const FAR_ZOOM = 0.45;
+function ZoomFlag({ onChange }: { onChange: (far: boolean) => void }) {
+  const far = useRF((s) => s.transform[2] < FAR_ZOOM);
+  useEffect(() => onChange(far), [far, onChange]);
+  return null;
+}
+
 function StageHeaders({ placement }: { placement: Placement }) {
-  const top = (placement.lanes[0]?.y ?? 0) - 30;
   const title = new Map(STAGE_TITLES);
   return (
     <ViewportPortal>
       {placement.columns.map(({ stage, x }) => (
-        <div key={stage} className="absolute text-[12px] font-medium tracking-wide text-muted-foreground"
-             style={{ transform: `translate(${x}px, ${top}px)`, width: NODE_W }}>
+        <div key={stage} className="absolute text-[13px] font-medium tracking-wide text-muted-foreground"
+             style={{ transform: `translate(${x}px, 12px)`, width: 280 }}>
           {title.get(stage) ?? ""}
         </div>
       ))}
@@ -95,59 +80,60 @@ function StageHeaders({ placement }: { placement: Placement }) {
 }
 
 function CanvasInner(p: CanvasProps) {
-  const [far, setFar] = useState(false);
   const [animated, setAnimated] = useState(false);
-  const layoutKey = useMemo(() => p.view.lanes.join(",") + ":" + p.view.nodes.length, [p.view]);
+  // "something is selected / a cell is highlighted" goes onto the root element directly: the CSS fades every other
+  // card and edge, and no card re-renders for it
+  const root = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const apply = () => {
+      const el = root.current;
+      if (!el) return;
+      const f = canvasFlags(flowStore.getState());
+      el.dataset.sel = f.sel ? "1" : "0";
+      el.dataset.hl = f.hl ? "1" : "0";
+    };
+    apply();
+    return flowStore.subscribe(apply);
+  }, []);
+  const setFar = useCallback((far: boolean) => {
+    const el = root.current;
+    if (el) el.dataset.far = far ? "1" : "0";
+  }, []);
+  const layoutKey = useMemo(() => (p.placement ? String(Object.keys(p.placement.positions).length) : ""), [p.placement]);
   useEffect(() => {
     if (!p.placement) return;
-    const t = setTimeout(() => setAnimated(true), 600);
+    const t = setTimeout(() => setAnimated(true), 500);
     return () => clearTimeout(t);
   }, [p.placement]);
 
-  const cellOf = useMemo(() => new Map(p.cells.map((c) => [`${c.model}|${c.dataset}`, c])), [p.cells]);
-  const nodes = useMemo<Node[]>(() => {
+  // rebuilt only when the view, the layout or the theme change -- never on selection (that lives in the store)
+  const nodes = useMemo<XNodeType[]>(() => {
     if (!p.placement) return [];
     const pl = p.placement;
-    const counts = new Map<string, number>();
-    for (const v of p.view.nodes) counts.set(v.lane, (counts.get(v.lane) ?? 0) + 1);
-    const lanes: LaneNodeType[] = pl.lanes.map((l) => ({
-      id: `lane:${l.id}`, type: "lane", position: { x: 0, y: l.y }, width: l.width, height: l.height,
-      selectable: false, draggable: false, focusable: false, zIndex: -1, className: "no-pointer",
-      data: { lane: l.id, cell: cellOf.get(l.id) ?? null, focused: p.focusLane === l.id, dim: !!p.focusLane && p.focusLane !== l.id,
-              nodes: counts.get(l.id) ?? 0 },
-    }));
-    const data: DataNodeType[] = p.view.nodes.filter((v) => pl.positions[v.id]).map((v) => ({
-      id: v.id, type: "data", position: pl.positions[v.id], width: NODE_W, height: nodeHeight(v), draggable: false,
-      data: {
-        v, theme: p.theme, selected: p.selected === v.id,
-        hi: !!p.chain && (p.chain.up.has(v.id) || p.chain.down.has(v.id)),
-        dim: !!p.chain && p.selected !== v.id && !p.chain.up.has(v.id) && !p.chain.down.has(v.id),
-        future: !!p.future && !p.future.has(v.id),
-      },
-    }));
-    return [...lanes, ...data];
-  }, [p.placement, p.view, p.theme, p.selected, p.chain, p.future, p.focusLane, cellOf]);
+    return p.view.nodes.filter((x) => pl.positions[x.id]).map((x) => {
+      const s = sizeOf(x);
+      return {
+        id: x.id, type: x.type === "exp" ? "exp" : "member", position: pl.positions[x.id], width: s.w, height: s.h,
+        draggable: false, selectable: false, data: { x, theme: p.theme, models: p.models, datasets: p.datasets },
+      };
+    });
+  }, [p.placement, p.view, p.theme, p.models, p.datasets]);
 
   const edges = useMemo<FlowEdgeType[]>(() => {
     if (!p.placement) return [];
-    return visibleEdges(p.view.edges, p.chain).map((e) => ({
+    const pl = p.placement;
+    return p.view.edges.filter((e) => pl.positions[e.source] && pl.positions[e.target]).map((e) => ({
       id: e.id, source: e.source, target: e.target, type: "flow", selectable: false, focusable: false,
-      zIndex: p.chain?.edges.has(e.id) ? 2 : 0,
-      data: {
-        edgeSource: e.edgeSource, running: e.running, count: e.count,
-        hi: !!p.chain && p.chain.edges.has(e.id), dim: !!p.chain && !p.chain.edges.has(e.id),
-        future: !!p.future && (!p.future.has(e.source) || !p.future.has(e.target)),
-      },
+      data: { edgeSource: e.edgeSource, running: e.running, count: e.count, label: e.label },
     }));
-  }, [p.placement, p.view, p.chain, p.future]);
-
+  }, [p.placement, p.view]);
 
   return (
-    <div className={animated ? "flow-animated relative h-full w-full" : "relative h-full w-full"} data-zoom={far ? "far" : "near"}
-         data-testid="canvas" data-ready={p.placement ? "1" : "0"}>
-      {!p.placement && (
-        <div className="absolute inset-0 z-10 flex items-center justify-center gap-2 text-[12px] text-muted-foreground">
-          <LoaderCircle className="size-4 animate-spin" />排版 {p.view.nodes.length} 个卡片…
+    <div ref={root} className={animated ? "flow-animated relative h-full w-full" : "relative h-full w-full"}
+         data-testid="canvas" data-ready={p.placement && !p.layingOut ? "1" : "0"} data-cards={nodes.length}>
+      {(!p.placement || p.layingOut) && (
+        <div className="pointer-events-none absolute left-1/2 top-3 z-10 flex -translate-x-1/2 items-center gap-2 rounded-md border bg-card px-2.5 py-1 text-[12px] text-muted-foreground shadow-sm">
+          <LoaderCircle className="size-3.5 animate-spin" />排版 {p.view.nodes.length} 张卡片…
         </div>
       )}
       <ReactFlow
@@ -160,10 +146,12 @@ function CanvasInner(p: CanvasProps) {
         elementsSelectable={false}
         minZoom={0.05}
         maxZoom={2}
-        onlyRenderVisibleElements={nodes.length > 400}
-        onNodeClick={(_, n) => n.type === "data" && p.onSelect(n.id)}
-        onNodeDoubleClick={(_, n) => n.type === "data" && n.id.startsWith("stack:") && p.onToggleStack(n.id)}
+        onlyRenderVisibleElements
+        onNodeClick={(_, n: Node) => p.onSelect(n.id)}
+        onNodeDoubleClick={(_, n: Node) => p.onToggle(n.id)}
+        onEdgeClick={(_, e) => p.onSelectEdge(e.id)}
         onPaneClick={() => p.onSelect(null)}
+        zoomOnDoubleClick={false}
         proOptions={{ hideAttribution: true }}
       >
         <Background variant={BackgroundVariant.Dots} gap={22} size={1} />
@@ -173,13 +161,12 @@ function CanvasInner(p: CanvasProps) {
           pannable
           zoomable
           className="hidden! lg:block!"
-          nodeColor={(n) => n.type === "lane" ? "transparent" : kindColor((n.data as DataNodeType["data"]).v.kind, p.theme)}
-          nodeStrokeColor={(n) => n.type === "lane" ? "var(--lane-border)" : "transparent"}
+          nodeColor={(n) => kindColor((n.data as XNodeType["data"]).x.kind, p.theme)}
           maskColor="color-mix(in oklch, var(--canvas) 70%, transparent)"
           style={{ width: 150, height: 96, border: "1px solid var(--border)", borderRadius: 8, marginRight: 56 }}
         />
-        <ZoomWatcher onFar={setFar} />
-        <Camera placement={p.placement} focusLane={p.focusLane} focusNode={p.focusNode} layoutKey={layoutKey} />
+        <Camera placement={p.placement} focusNode={p.focusNode} layoutKey={layoutKey} />
+        <ZoomFlag onChange={setFar} />
         {p.placement && <StageHeaders placement={p.placement} />}
       </ReactFlow>
     </div>

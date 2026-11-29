@@ -1,21 +1,22 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { LayoutGrid, LoaderCircle, Moon, Search, Sun, Workflow } from "lucide-react";
 import type { GraphDoc, RunStatus } from "@/lib/types";
-import { buildView } from "@/lib/graph/view";
+import { buildXView, type XView } from "@/lib/graph/xview";
 import { ALL_FILTER, type Filter } from "@/lib/graph/filter";
 import { lineage } from "@/lib/graph/lineage";
 import { focusRange, iso, ms, visibleAt } from "@/lib/graph/timeline";
-import type { Placement } from "@/lib/graph/layout";
+import type { Placement } from "@/lib/graph/xlayout";
 import { runLayout } from "@/lib/graph/runLayout";
 import { loadGraph, loadStatus, normalizeDoc } from "@/lib/graph/data";
+import { flowStore, useFlow } from "@/lib/graph/store";
 import type { Theme } from "@/lib/graph/palette";
 import { Canvas } from "@/components/flow/canvas";
 import { CellMatrix } from "@/components/panels/cell-matrix";
 import { Tray } from "@/components/panels/tray";
-import { SidePanel } from "@/components/panels/side-panel";
+import { CardPanel, EdgePanel } from "@/components/panels/detail-panel";
 import { Timeline } from "@/components/panels/timeline";
 import { FilterBar, type FilterOptions } from "@/components/panels/filter-bar";
 import { SearchDialog } from "@/components/panels/search";
@@ -24,8 +25,8 @@ import { Kbd } from "@/components/ui/kbd";
 import { TooltipProvider } from "@/components/ui/tooltip";
 
 const REPLAY_MS = 14000;
+const MemoCanvas = memo(Canvas);
 
-// the theme lives on <html class="dark"> (set before paint by the inline script in layout.tsx)
 function subscribeTheme(cb: () => void) {
   const mo = new MutationObserver(cb);
   mo.observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
@@ -44,19 +45,48 @@ function useTheme(): [Theme, () => void] {
   return [theme, toggle];
 }
 
+// the side panel follows the store on its own, so a selection does not re-render the page around the canvas
+const SideHost = memo(function SideHost({ doc, view, theme, models, datasets, expanded, onSelect, onToggle }: {
+  doc: GraphDoc; view: XView; theme: Theme; models: string[]; datasets: string[]; expanded: Set<string>;
+  onSelect: (id: string | null) => void; onToggle: (id: string) => void;
+}) {
+  const selected = useFlow((s) => s.selected);
+  const selectedEdge = useFlow((s) => s.edge);
+  const chain = useFlow((s) => s.chain);
+  const selectedNode = selected ? view.nodes.find((n) => n.id === selected) ?? null : null;
+  const edge = selectedEdge ? view.edges.find((e) => e.id === selectedEdge) ?? null : null;
+  return (
+    <AnimatePresence>
+      {(selectedNode || edge) && (
+        <motion.div key="side" initial={{ x: 40, opacity: 0 }} animate={{ x: 0, opacity: 1 }} exit={{ x: 40, opacity: 0 }}
+                    transition={{ duration: 0.2, ease: [0.2, 0.7, 0.2, 1] }}
+                    className="absolute inset-y-0 right-0 z-10 w-full border-l shadow-xl sm:w-[480px]">
+          {selectedNode ? (
+            <CardPanel key={selectedNode.id} x={selectedNode} doc={doc} view={view} theme={theme} models={models} datasets={datasets}
+                       chain={chain} expanded={expanded.has(selectedNode.id)} onClose={() => onSelect(null)} onToggle={onToggle} onSelect={onSelect} />
+          ) : edge ? (
+            <EdgePanel e={edge} doc={doc} view={view} onClose={() => flowStore.getState().selectEdge(null)} onSelect={onSelect} />
+          ) : null}
+        </motion.div>
+      )}
+    </AnimatePresence>
+  );
+});
+
 export function App() {
   const [doc, setDoc] = useState<GraphDoc | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [status, setStatus] = useState<RunStatus | null>(null);
   const [theme, toggleTheme] = useTheme();
   const [filter, setFilter] = useState<Filter>(ALL_FILTER);
-  const [scope, setScope] = useState<"cells" | "all">("cells");
+  const [scope, setScope] = useState<"cells" | "all">("all");
+  const [showReports, setShowReports] = useState(false);
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
-  const [selected, setSelected] = useState<string | null>(null);
-  const [focusLane, setFocusLane] = useState<string | null>(null);
+  const [focusCell, setFocusCell] = useState<string | null>(null);
   const [focusNode, setFocusNode] = useState<{ id: string; nonce: number } | null>(null);
   const [pendingPick, setPendingPick] = useState<{ id: string; nonce: number } | null>(null);
   const [placement, setPlacement] = useState<Placement | null>(null);
+  const [layingOut, setLayingOut] = useState(false);
   const [cursor, setCursor] = useState<string | null>(null);
   const [playing, setPlaying] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
@@ -76,7 +106,7 @@ export function App() {
         e.preventDefault();
         setSearchOpen((o) => !o);
       } else if (e.key === "Escape" && !searchOpen) {
-        setSelected(null);
+        flowStore.getState().select(null);
       }
     };
     window.addEventListener("keydown", onKey);
@@ -84,69 +114,93 @@ export function App() {
   }, [searchOpen]);
 
   const cells = useMemo<[string, string][]>(() => (doc?.cells ?? []).map((c) => [c.model, c.dataset]), [doc]);
+  const models = useMemo(() => doc?.vocab.models ?? [], [doc]);
+  const datasets = useMemo(() => doc?.vocab.datasets ?? [], [doc]);
   const runningPaths = useMemo(() => (status?.running ?? []).flatMap((r) => r.paths), [status]);
-  const view = useMemo(() => doc ? buildView(doc, { filter, expanded, cells, scope, runningPaths }) : null,
-    [doc, filter, expanded, cells, scope, runningPaths]);
+  const view = useMemo(() => doc ? buildXView(doc, { filter, expanded, showReports, scope, cells, runningPaths }) : null,
+    [doc, filter, expanded, showReports, scope, cells, runningPaths]);
 
-  // layout runs when the set of visible nodes changes (not on selection or replay)
+  // layout in the worker when the set of cards changes; the old layout stays on screen meanwhile
   const layoutSeq = useRef(0);
   useEffect(() => {
     if (!view) return;
     const seq = ++layoutSeq.current;
-    runLayout(view).then((p) => { if (seq === layoutSeq.current) setPlacement(p); })
-      .catch((e: Error) => setError(`layout: ${e.message}`));
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setLayingOut(true);
+    runLayout(view).then((p) => {
+      if (seq !== layoutSeq.current || !p) return;
+      setPlacement(p);
+      setLayingOut(false);
+    }).catch((e: Error) => setError(`layout: ${e.message}`));
   }, [view]);
 
-  const vnodeOf = useMemo(() => {
-    const m = new Map<string, string>();
-    for (const v of view?.nodes ?? []) for (const x of v.members) m.set(x.id, v.id);
-    return m;
+  // a selection that is not on the canvas any more is dropped
+  useEffect(() => {
+    if (!view) return;
+    const s = flowStore.getState();
+    if (s.selected && !view.nodes.some((n) => n.id === s.selected)) s.select(null);
   }, [view]);
 
-  // resolve a pick (search, tray, member list) once the node is in the view: adjusting state during render
+  const onSelect = useCallback((id: string | null) => {
+    if (!id || !view) return flowStore.getState().select(null);
+    flowStore.getState().select(id, lineage(view.edges, id));
+  }, [view]);
+  const onSelectEdge = useCallback((id: string) => flowStore.getState().selectEdge(id), []);
+  const onToggle = useCallback((id: string) => {
+    const x = view?.nodes.find((n) => n.id === id);
+    const expId = x?.type === "member" ? x.exp?.id : x?.type === "exp" ? x.id : null;
+    if (!expId) return;
+    setExpanded((s) => {
+      const n = new Set(s);
+      if (n.has(expId)) n.delete(expId); else n.add(expId);
+      return n;
+    });
+  }, [view]);
+
+  // resolve a pick (search, tray) once the node is on the canvas
   if (pendingPick && view) {
-    const vid = vnodeOf.get(pendingPick.id);
+    const vid = view.viewOf.get(pendingPick.id) ?? (view.nodes.some((n) => n.id === pendingPick.id) ? pendingPick.id : undefined);
     if (vid) {
       setPendingPick(null);
-      setSelected(vid);
-      setFocusLane(null);
       setFocusNode({ id: vid, nonce: pendingPick.nonce });
-    } else if (scope !== "all" || filter !== ALL_FILTER) {
+      queueMicrotask(() => flowStore.getState().select(vid, lineage(view.edges, vid)));
+    } else if (scope !== "all" || filter !== ALL_FILTER || !showReports) {
       setScope("all");
       setFilter(ALL_FILTER);
+      setShowReports(true);
     } else {
       setPendingPick(null);
     }
   }
-
   const pickSeq = useRef(0);
   const pick = useCallback((nodeId: string) => setPendingPick({ id: nodeId, nonce: ++pickSeq.current }), []);
-  const toggleStack = useCallback((id: string) => setExpanded((s) => {
-    const n = new Set(s);
-    if (n.has(id)) n.delete(id); else n.add(id);
-    return n;
-  }), []);
 
-  const chain = useMemo(() => (selected && view ? lineage(view.edges, selected) : null), [selected, view]);
-  const selectedNode = useMemo(() => view?.nodes.find((n) => n.id === selected) ?? null, [view, selected]);
   const focus = useMemo(() => (doc ? focusRange(doc.events, 0.1) : null), [doc]);
   const range = focus?.range ?? null;
-  const future = useMemo(() => {
-    if (!cursor || !doc || !view) return null;
+
+  // replay: the cards that exist at the cursor; others fade out (store, so only changing cards re-render)
+  useEffect(() => {
+    if (!cursor || !doc || !view) {
+      flowStore.getState().setFuture(null);
+      return;
+    }
     const raw = visibleAt(doc.nodes, cursor);
-    return new Set(view.nodes.filter((v) => v.members.some((m) => raw.has(m.id))).map((v) => v.id));
+    flowStore.getState().setFuture(new Set(view.nodes.filter((v) => v.members.some((m) => raw.has(m.id))).map((v) => v.id)));
   }, [cursor, doc, view]);
 
-  // replay: move the cursor from the first to the last event
   useEffect(() => {
     if (!playing || !range) return;
     const a = ms(range[0]), z = ms(range[1]);
     const startCursor = cursor && ms(cursor) < z ? ms(cursor) : a;
     const t0 = performance.now() - ((startCursor - a) / (z - a)) * REPLAY_MS;
     let raf = 0;
+    let last = 0;
     const step = (now: number) => {
       const f = Math.min(1, (now - t0) / REPLAY_MS);
-      setCursor(iso(a + f * (z - a)));
+      if (now - last > 80 || f >= 1) {            // ~12 updates a second are enough for a replay
+        last = now;
+        setCursor(iso(a + f * (z - a)));
+      }
       if (f < 1) raf = requestAnimationFrame(step);
       else setPlaying(false);
     };
@@ -154,6 +208,18 @@ export function App() {
     return () => cancelAnimationFrame(raf);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [playing, range]);
+
+  // the cell matrix highlights the experiments that cover the cell
+  useEffect(() => {
+    if (!focusCell || !view) {
+      flowStore.getState().setHighlight(null);
+      return;
+    }
+    const [m, d] = focusCell.split("|");
+    flowStore.getState().setHighlight(new Set(view.nodes.filter((x) =>
+      x.exp ? !!x.exp.coverage.cells[focusCell] && (x.type !== "member" || (x.members[0].partition.model === m && x.members[0].partition.dataset === d)) : false,
+    ).map((x) => x.id)));
+  }, [focusCell, view]);
 
   const options = useMemo<FilterOptions>(() => {
     if (!doc) return { models: [], datasets: [], splits: [], machines: [] };
@@ -169,14 +235,8 @@ export function App() {
   }, [doc, scope, cells]);
 
   const onFocusCell = useCallback((lane: string | null) => {
-    setFocusLane(lane);
-    setSelected(null);
+    setFocusCell(lane);
     setLeftOpen(false);
-    if (lane) {
-      const [m, d] = lane.split("|");
-      setFilter((f) => ((f.models.length && !f.models.includes(m)) || (f.datasets.length && !f.datasets.includes(d))
-        ? { ...f, models: [], datasets: [] } : f));
-    }
   }, []);
 
   if (error) {
@@ -190,10 +250,11 @@ export function App() {
   const runningUnits = status?.running.length ?? 0;
   const left = (
     <div className="flex h-full min-h-0 flex-col gap-5 overflow-hidden p-4">
-      <CellMatrix cells={doc.cells} models={doc.vocab.models} datasets={doc.vocab.datasets} focus={focusLane} onFocus={onFocusCell} />
+      <CellMatrix cells={doc.cells} models={doc.vocab.models} datasets={doc.vocab.datasets} focus={focusCell} onFocus={onFocusCell} />
       <Tray doc={doc} onPick={(id) => { pick(id); setLeftOpen(false); }} />
     </div>
   );
+  const shownMembers = view.nodes.reduce((s, v) => s + v.members.length, 0);
 
   return (
     <TooltipProvider delayDuration={250}>
@@ -205,7 +266,7 @@ export function App() {
           <Workflow className="size-4 text-primary" />
           <h1 className="text-[14px] font-semibold">实验数据流</h1>
           <span className="hidden font-mono text-[11px] text-muted-foreground sm:inline" data-testid="snapshot-time">
-            快照 {exportMeta.generated ? exportMeta.generated.replace("T", " ").slice(0, 16) : "–"} · {doc.nodes.length} 节点 · {doc.arrows.length} 箭头
+            快照 {exportMeta.generated ? exportMeta.generated.replace("T", " ").slice(0, 16) : "–"} · {doc.experiments?.length ?? 0} 个实验 · {doc.nodes.length} 个数据节点
           </span>
           <div className="ml-auto flex items-center gap-2">
             {runningUnits > 0 && (
@@ -221,8 +282,8 @@ export function App() {
             </Button>
           </div>
         </header>
-        <FilterBar filter={filter} setFilter={(f) => { setFilter(f); setFocusLane(null); }} scope={scope} setScope={(s) => { setScope(s); setFocusLane(null); }}
-                   options={options} theme={theme} shown={view.nodes.reduce((s, v) => s + v.members.length, 0)} total={doc.nodes.length} />
+        <FilterBar filter={filter} setFilter={setFilter} scope={scope} setScope={setScope} showReports={showReports} setShowReports={setShowReports}
+                   options={options} theme={theme} shown={view.nodes.length} members={shownMembers} total={doc.experiments?.length ?? 0} />
         <div className="relative flex min-h-0 flex-1">
           <aside className="hidden w-[300px] shrink-0 border-r lg:block">{left}</aside>
           <AnimatePresence>
@@ -234,20 +295,11 @@ export function App() {
             )}
           </AnimatePresence>
           <main className="relative min-w-0 flex-1">
-            <Canvas view={view} placement={placement} cells={doc.cells} theme={theme} selected={selected} chain={chain} future={future}
-                    focusLane={focusLane} focusNode={focusNode} onSelect={setSelected} onToggleStack={toggleStack} />
+            <MemoCanvas view={view} placement={placement} layingOut={layingOut} theme={theme} models={models} datasets={datasets}
+                        focusNode={focusNode} onSelect={onSelect} onSelectEdge={onSelectEdge} onToggle={onToggle} />
           </main>
-          <AnimatePresence>
-            {selectedNode && (
-              <motion.div key="side" initial={{ x: 40, opacity: 0 }} animate={{ x: 0, opacity: 1 }} exit={{ x: 40, opacity: 0 }}
-                          transition={{ duration: 0.22, ease: [0.2, 0.7, 0.2, 1] }}
-                          className="absolute inset-y-0 right-0 z-10 w-full border-l shadow-xl sm:w-[420px] xl:static xl:shadow-none">
-                <SidePanel v={selectedNode} doc={doc} theme={theme} chain={chain} expanded={expanded.has(selectedNode.id)}
-                           onClose={() => setSelected(null)} onToggleStack={() => toggleStack(selectedNode.id)}
-                           onSelectMember={(id) => { setExpanded((s) => new Set(s).add(selectedNode.id)); pick(id); }} />
-              </motion.div>
-            )}
-          </AnimatePresence>
+          <SideHost doc={doc} view={view} theme={theme} models={models} datasets={datasets} expanded={expanded}
+                    onSelect={onSelect} onToggle={onToggle} />
         </div>
         <footer className="h-[108px] shrink-0 border-t">
           <Timeline events={doc.events} range={range} before={focus?.before ?? 0} theme={theme} brush={filter.since && filter.until ? [filter.since, filter.until] : null}

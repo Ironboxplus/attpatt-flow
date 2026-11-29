@@ -64,7 +64,7 @@ function Row({ m, datasets, at, focus, onFocus }: {
                   {v != null && <Icon className="size-3" strokeWidth={2.6} />}
                   {formatPp(v)}
                 </span>
-                <span className="flex items-center gap-1 text-[10px] leading-none text-muted-foreground">
+                <span className="flex items-center gap-1 whitespace-nowrap text-[10px] leading-none text-muted-foreground">
                   {l ? <span className="font-mono">{l.seeds.length}种子</span> : <span>无读数</span>}
                   {c && c.running > 0 && <LoaderCircle className="size-3 animate-spin" style={{ color: "var(--st-running)" }} aria-label="在跑" />}
                   {c && c.failed > 0 && <TriangleAlert className="size-3" style={{ color: "var(--st-failed)" }} aria-label="失败" />}

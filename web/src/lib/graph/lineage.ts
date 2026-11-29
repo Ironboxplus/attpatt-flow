@@ -1,13 +1,13 @@
-import type { VEdge } from "./view";
+export interface LinkEdge { id: string; source: string; target: string }
 
-export function lineage(edges: VEdge[], id: string): { up: Set<string>; down: Set<string>; edges: Set<string> } {
-  const into = new Map<string, VEdge[]>();
-  const from = new Map<string, VEdge[]>();
+export function lineage(edges: LinkEdge[], id: string): { up: Set<string>; down: Set<string>; edges: Set<string> } {
+  const into = new Map<string, LinkEdge[]>();
+  const from = new Map<string, LinkEdge[]>();
   for (const e of edges) {
     into.set(e.target, [...(into.get(e.target) ?? []), e]);
     from.set(e.source, [...(from.get(e.source) ?? []), e]);
   }
-  const walk = (start: string, step: Map<string, VEdge[]>, key: "source" | "target") => {
+  const walk = (start: string, step: Map<string, LinkEdge[]>, key: "source" | "target") => {
     const seen = new Set<string>();
     const used = new Set<string>();
     const stack = [start];

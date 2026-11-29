@@ -39,3 +39,7 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# build stamp and the large performance fixture (generated)
+/public/build.json
+/e2e/.big/
