@@ -1,7 +1,7 @@
 """Merge inventories (output tree of one machine + local checkout), fold duplicate reads, attach the journals."""
 from __future__ import annotations
 
-from . import journal
+from . import journal, labels
 from . import model as M
 
 
@@ -55,6 +55,7 @@ def build(inventories: list[dict], cfg: dict, journal_paths: list[str]) -> tuple
             g.add_arrow(a)
         g.events.extend(part.events)
         meta[part.meta.get("source", f"inventory{len(meta)}")] = part.meta
+    labels.label_arrows(g)
     fold = fold_foreign_reads(g)
     jstats = journal.attach(g, journal_paths, cfg)
     g.meta.update({"inventories": meta, "fold": fold, "journal": jstats})
