@@ -1,4 +1,7 @@
 # Copy to config.local.yaml (git-ignored) and fill in.  Every value here is a placeholder.
+project:                        # one graph = one project; snapshots go to <deploy.data>/<id>/, listed in projects.json
+  id: proj_a
+  name: Project A
 remote:                         # the machine that holds the output tree (inventory runs there, CPU only)
   ssh: gpu-box                  # ssh host alias (key-based login, BatchMode)
   out_root: /data/exp/out       # read-only for this tool
@@ -13,7 +16,7 @@ remote:                         # the machine that holds the output tree (invent
 deploy:                         # flowgraph deploy / refresh timer: the web view served from the remote machine
   ssh: gpu-box
   root: /data/exp/flowgraph/web     # releases/<sha>/, current -> releases/<sha>, previous
-  data: /data/exp/flowgraph/data    # graph.json, meta.json, status.json, cards/ (served under /data/)
+  data: /data/exp/flowgraph/data    # projects.json + <project id>/ (graph.json, meta.json, status.json, cards/), served under /data/
   host: 127.0.0.1                   # the address to bind; 0.0.0.0 / :: / * are refused
   port: 8770
   unit: flow-web                    # systemd unit of the web server
