@@ -31,13 +31,13 @@ function FlowEdgeImpl({ id, sourceX, sourceY, targetX, targetY, sourcePosition, 
       <BaseEdge
         id={id}
         path={path}
-        className={cn("xedge", on && "xedge-on", d.running && "edge-running")}
+        className={cn("xedge", on && "xedge-on", d.running && "edge-running", d.count === 0 && "xedge-zero")}
         style={{ stroke, strokeWidth: width, strokeDasharray: d.running ? undefined : EDGE_DASH[d.edgeSource] }}
         interactionWidth={14}
       />
       {near && (
         <EdgeLabelRenderer>
-          <div className="xedge-label nodrag nopan absolute" data-hi={on ? "1" : "0"} data-testid="edge-label"
+          <div className="xedge-label nodrag nopan absolute" data-hi={on ? "1" : "0"} data-zero={d.count === 0 ? "1" : "0"} data-testid="edge-label"
                data-edge={id} onClick={() => flowStore.getState().selectEdge(id)} style={{ transform: `translate(-50%, -50%) translate(${lx}px, ${ly}px)` }}>
             {d.label}
           </div>

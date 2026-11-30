@@ -55,6 +55,14 @@ export function elkGraph(view: XView): ElkGraph {
   };
 }
 
+/** what the layout depends on: the cards (id, size, stage, order) and the edges between them.  The model / dataset
+ * filter changes neither (plan 7.5), so a layout is computed once per card set and reused. */
+export function layoutKey(view: XView): string {
+  const g = elkGraph(view);
+  return g.children.map((c) => `${c.id}:${c.width}x${c.height}:${c.layoutOptions?.["elk.partitioning.partition"]}`).join("|")
+    + "#" + g.edges.map((e) => e.id).join("|");
+}
+
 export interface Placement {
   positions: Record<string, { x: number; y: number }>;
   columns: { stage: number; x: number }[];

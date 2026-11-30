@@ -110,9 +110,13 @@ describe("experiment view", () => {
   });
 
   it("filters keep an experiment when any member matches; cell scope drops experiments outside the cells", () => {
-    const f = { ...ALL_FILTER, models: ["m2"] };
+    // a split filter drops cards; a model filter only picks cells (plan 7.5: xview-cells.test.ts)
+    const f = { ...ALL_FILTER, splits: ["test"] };
     const v = buildXView(doc(), opts({ filter: f }));
-    expect(v.nodes.map((n) => n.id).sort()).toEqual(["eA", "eP"]);
+    expect(v.nodes.map((n) => n.id).sort()).toEqual(["eX"]);
+    const m = buildXView(doc(), opts({ filter: { ...ALL_FILTER, models: ["m2"] } }));
+    expect(m.nodes.map((n) => n.id).sort()).toEqual(["eA", "eO", "eP", "eX"]);
+    expect(m.nodes.filter((n) => n.empty).map((n) => n.id).sort()).toEqual(["eO", "eX"]);
     const c = buildXView(doc(), opts({ scope: "cells" }));
     expect(c.nodes.map((n) => n.id)).not.toContain("eO");
     const k = buildXView(doc(), opts({ filter: { ...ALL_FILTER, kinds: ["read"] } }));

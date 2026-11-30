@@ -236,6 +236,21 @@
 [data-far="1"] .xcard {
   transition: none;
 }
+/* no member in the picked cells (model / dataset filter, plan 7.5): the card stays, faded; selected or on the chain
+   it is shown in full */
+.xcard[data-empty="1"]:not([data-on="1"]) {
+  opacity: 0.4;
+}
+[data-sel="1"] .xcard[data-empty="1"]:not([data-on="1"]) {
+  opacity: 0.2;
+}
+/* an edge with no arrow between the picked cells */
+.xedge-zero:not(.xedge-on) {
+  opacity: 0.22;
+}
+.xedge-label[data-zero="1"]:not([data-hi="1"]) {
+  opacity: 0.6;
+}
 .xcard[data-future="1"] {
   opacity: 0;
   transform: scale(0.94);

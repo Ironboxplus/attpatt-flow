@@ -8,7 +8,7 @@ import { buildXView, type XView } from "@/lib/graph/xview";
 import { ALL_FILTER, type Filter } from "@/lib/graph/filter";
 import { lineage } from "@/lib/graph/lineage";
 import { focusRange, iso, ms, visibleAt } from "@/lib/graph/timeline";
-import type { Placement } from "@/lib/graph/xlayout";
+import { layoutKey, type Placement } from "@/lib/graph/xlayout";
 import { runLayout } from "@/lib/graph/runLayout";
 import { loadGraph, loadProjects, loadStatus, normalizeDoc, selectProject, type Project } from "@/lib/graph/data";
 import { flowStore, useFlow } from "@/lib/graph/store";
@@ -27,6 +27,11 @@ import { BottomSheet } from "@/components/ui/bottom-sheet";
 import { useIsMobile } from "@/lib/use-mobile";
 
 const REPLAY_MS = 14000;
+
+/** the picked values in the vocabulary's order (picked values outside it at the end); nothing picked = all */
+function picked(all: string[], pick: string[]): string[] {
+  return pick.length ? [...all.filter((x) => pick.includes(x)), ...pick.filter((x) => !all.includes(x))] : all;
+}
 const MemoCanvas = memo(Canvas);
 
 function subscribeTheme(cb: () => void) {
@@ -48,8 +53,8 @@ function useTheme(): [Theme, () => void] {
 }
 
 // the side panel follows the store on its own, so a selection does not re-render the page around the canvas
-const SideHost = memo(function SideHost({ doc, view, theme, models, datasets, expanded, onSelect, onToggle, mobile }: {
-  doc: GraphDoc; view: XView; theme: Theme; models: string[]; datasets: string[]; expanded: Set<string>;
+const SideHost = memo(function SideHost({ doc, view, theme, models, datasets, filter, expanded, onSelect, onToggle, mobile }: {
+  doc: GraphDoc; view: XView; theme: Theme; models: string[]; datasets: string[]; filter: Filter; expanded: Set<string>;
   onSelect: (id: string | null) => void; onToggle: (id: string) => void; mobile: boolean;
 }) {
   const selected = useFlow((s) => s.selected);
@@ -76,7 +81,7 @@ const SideHost = memo(function SideHost({ doc, view, theme, models, datasets, ex
             <p className="mt-2 text-[12px] text-muted-foreground">读取…</p>
           </div>
         ) : selectedNode ? (
-          <CardPanel key={selectedNode.id} x={selectedNode} doc={doc} view={view} theme={theme} models={models} datasets={datasets}
+          <CardPanel key={selectedNode.id} x={selectedNode} doc={doc} view={view} theme={theme} models={models} datasets={datasets} filter={filter}
                      chain={chain} expanded={expanded.has(selectedNode.id)} onClose={close} onToggle={onToggle} onSelect={onSelect} />
         ) : edge ? (
           <EdgePanel e={edge} doc={doc} view={view} onClose={close} onSelect={onSelect} />
@@ -91,7 +96,7 @@ const SideHost = memo(function SideHost({ doc, view, theme, models, datasets, ex
                     transition={{ duration: 0.2, ease: [0.2, 0.7, 0.2, 1] }}
                     className="absolute inset-y-0 right-0 z-10 w-full border-l shadow-xl sm:w-[480px]">
           {selectedNode ? (
-            <CardPanel key={selectedNode.id} x={selectedNode} doc={doc} view={view} theme={theme} models={models} datasets={datasets}
+            <CardPanel key={selectedNode.id} x={selectedNode} doc={doc} view={view} theme={theme} models={models} datasets={datasets} filter={filter}
                        chain={chain} expanded={expanded.has(selectedNode.id)} onClose={() => onSelect(null)} onToggle={onToggle} onSelect={onSelect} />
           ) : edge ? (
             <EdgePanel e={edge} doc={doc} view={view} onClose={() => flowStore.getState().selectEdge(null)} onSelect={onSelect} />
@@ -168,20 +173,26 @@ export function App() {
   const runningPaths = useMemo(() => (status?.running ?? []).flatMap((r) => r.paths), [status]);
   const view = useMemo(() => doc ? buildXView(doc, { filter, expanded, showReports, scope, cells, runningPaths }) : null,
     [doc, filter, expanded, showReports, scope, cells, runningPaths]);
+  // the grid of a card and the panel show the picked models x datasets only (plan 7.5)
+  const pickedModels = useMemo(() => picked(models, filter.models), [models, filter.models]);
+  const pickedDatasets = useMemo(() => picked(datasets, filter.datasets), [datasets, filter.datasets]);
 
-  // layout in the worker when the set of cards changes; the old layout stays on screen meanwhile
+  // layout in the worker when the set of cards changes (not when the model / dataset filter only changes the numbers
+  // on them: same key, the layout stays); the old layout stays on screen meanwhile
+  const lkey = useMemo(() => (view ? layoutKey(view) : ""), [view]);
   const layoutSeq = useRef(0);
   useEffect(() => {
     if (!view) return;
     const seq = ++layoutSeq.current;
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setLayingOut(true);
-    runLayout(view).then((p) => {
+    runLayout(view, lkey).then((p) => {
       if (seq !== layoutSeq.current || !p) return;
       setPlacement(p);
       setLayingOut(false);
     }).catch((e: Error) => setError(`layout: ${e.message}`));
-  }, [view]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [lkey]);
 
   // a selection that is not on the canvas any more is dropped
   useEffect(() => {
@@ -381,10 +392,10 @@ export function App() {
             )}
           </AnimatePresence>
           <main className="relative min-w-0 flex-1">
-            <MemoCanvas view={view} placement={placement} layingOut={layingOut} theme={theme} models={models} datasets={datasets}
+            <MemoCanvas view={view} placement={placement} layingOut={layingOut} theme={theme} models={pickedModels} datasets={pickedDatasets}
                         focusNode={focusNode} onSelect={onSelect} onSelectEdge={onSelectEdge} onToggle={onToggle} mobile={mobile} />
           </main>
-          <SideHost doc={doc} view={view} theme={theme} models={models} datasets={datasets} expanded={expanded}
+          <SideHost doc={doc} view={view} theme={theme} models={pickedModels} datasets={pickedDatasets} filter={filter} expanded={expanded}
                     onSelect={onSelect} onToggle={onToggle} mobile={mobile} />
         </div>
         {mobile && (

@@ -25,6 +25,8 @@ export function zoomLevel(z: number): 0 | 1 | 2 {
 }
 
 const STATE_LABEL = { done: "跑完", partial: "部分", running: "在跑", failed: "失败", none: "未跑" } as const;
+/** a card with no member in the picked models x datasets (plan 7.5) */
+export const EMPTY_TEXT = "所选格子未跑";
 
 function Grid({ x, theme, models, datasets, size }: { x: XNode; theme: Theme; models: string[]; datasets: string[]; size: number }) {
   if (!x.exp || !x.exp.coverage.per_cell || !models.length) return null;
@@ -64,7 +66,7 @@ function ExpNodeImpl({ id, data }: NodeProps<XNodeType>) {
     : x.running ? "0 0 0 3px color-mix(in oklch, var(--st-running) 22%, transparent)" : undefined;
   const common = {
     "data-on": f.selected || f.hi ? "1" : "0", "data-lit": f.lit ? "1" : "0", "data-future": f.future ? "1" : "0",
-    "data-kind": x.kind, "data-status": x.status,
+    "data-kind": x.kind, "data-status": x.status, "data-empty": x.empty ? "1" : "0",
     "data-testid": "xcard",
   };
   if (level === 2) {
@@ -92,10 +94,14 @@ function ExpNodeImpl({ id, data }: NodeProps<XNodeType>) {
         {level === 0 && <p className="line-clamp-2 text-[10.5px] leading-snug text-muted-foreground">{x.what}</p>}
         {level === 0 && (
           <div className="mt-auto flex items-center gap-2 text-[10.5px] leading-none text-muted-foreground">
-            <span className="flex items-center gap-1 font-mono tabular-nums" title={`完成 ${x.done} / ${x.total}（${STATUS_LABEL[x.status]}）`}
-                  style={{ color: x.status === "ok" ? undefined : STATUS_VAR[x.status] }}>
-              <SIcon className={cn("size-3", x.status === "running" && "animate-spin")} />{x.done}/{x.total}
-            </span>
+            {x.empty ? (
+              <span className="font-medium" data-testid="empty-cells">{EMPTY_TEXT}</span>
+            ) : (
+              <span className="flex items-center gap-1 font-mono tabular-nums" title={`完成 ${x.done} / ${x.total}（${STATUS_LABEL[x.status]}）`}
+                    style={{ color: x.status === "ok" ? undefined : STATUS_VAR[x.status] }}>
+                <SIcon className={cn("size-3", x.status === "running" && "animate-spin")} />{x.done}/{x.total}
+              </span>
+            )}
             {x.issueCount > 0 && (
               <span className="flex items-center gap-0.5" style={{ color: "var(--st-partial)" }} aria-label={`${x.issueCount} 个问题`}>
                 <TriangleAlert className="size-3" />{x.issueCount}
@@ -126,13 +132,13 @@ function MemberNodeImpl({ id, data }: NodeProps<XNodeType>) {
   const Icon = KIND_ICON[x.kind];
   const SIcon = STATUS_ICON[x.status];
   const color = kindColor(x.kind, theme);
-  const v = x.kind === "read" ? (x.members[0]?.metrics.router_value as number | undefined) ?? null : null;
+  const v = x.kind === "read" && !x.empty ? (x.members[0]?.metrics.router_value as number | undefined) ?? null : null;
   const tone = cellTone(v);
   const border = f.selected ? "var(--primary)" : f.hi ? "var(--edge-hi)" : x.status === "ok" ? "var(--border)" : STATUS_VAR[x.status];
   return (
     <div className="xcard relative flex h-full w-full overflow-hidden rounded-md border bg-card text-card-foreground"
          data-on={f.selected || f.hi ? "1" : "0"} data-lit={f.lit ? "1" : "0"} data-future={f.future ? "1" : "0"} data-kind={x.kind} data-status={x.status} data-testid="xmember"
-         title={`${x.title}\n${x.what}`}
+         data-empty={x.empty ? "1" : "0"} title={`${x.title}\n${x.what}${x.empty ? "\n不在所选格子" : ""}`}
          style={{ borderColor: border, borderStyle: x.type === "member" ? "dashed" : "solid", borderWidth: f.selected ? 1.5 : 1 }}>
       <div className="w-[3px] shrink-0" style={{ background: color }} />
       <div className="flex min-w-0 flex-1 flex-col justify-center gap-0.5 py-1 pl-2 pr-1.5">

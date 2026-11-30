@@ -91,17 +91,41 @@ test("double-click expands an experiment into members and collapses it", async (
   await expect.poll(async () => Number(await page.getByTestId("canvas").getAttribute("data-cards"))).toBe(before);
 });
 
-test("filter by model reduces the cards; reports toggle adds report groups", async ({ page }) => {
+test("model / dataset filter keeps every card in place; an empty card says so; reports toggle adds report groups", async ({ page }) => {
+  // plan 7.5: the model / dataset filter picks the cells; the cards, their ids and their positions stay
   await open(page);
-  const before = await page.getByTestId("shown").innerText();
-  await page.getByTestId("f-model").locator("button").first().click();
-  await expect(page.getByTestId("shown")).not.toHaveText(before);
+  const cards = async () => Number(await page.getByTestId("canvas").getAttribute("data-cards"));
+  const count = async () => (await page.getByTestId("shown").innerText()).split(" 张卡片")[0];
+  const positions = () => page.locator(".react-flow__node").evaluateAll((els) =>
+    Object.fromEntries(els.map((e) => [e.getAttribute("data-id"), (e as HTMLElement).style.transform])));
+  const n0 = await cards(), c0 = await count(), p0 = await positions();
+  const ds = page.getByTestId("f-dataset").locator("button");
+  await ds.nth(2).click();                                         // one dataset
   await expect(page.getByTestId("canvas")).toHaveAttribute("data-ready", "1");
-  await shot(page, "filter-model");
+  expect(await cards()).toBe(n0);
+  expect(await count()).toBe(c0);
+  expect(await positions()).toEqual(p0);
+  await ds.nth(0).click();                                         // two datasets
+  await expect(page.getByTestId("canvas")).toHaveAttribute("data-ready", "1");
+  expect(await cards()).toBe(n0);
+  expect(await count()).toBe(c0);
+  expect(await positions()).toEqual(p0);
+  await ds.nth(0).click();                                         // back to one: cards without it are faded
   await page.getByTestId("f-model").locator("button").first().click();
-  const n = Number(await page.getByTestId("canvas").getAttribute("data-cards"));
+  expect(await cards()).toBe(n0);
+  await shot(page, "filter-model");
+  await page.locator(".react-flow__controls-fitview").click();
+  const empty = page.locator('[data-testid="xcard"][data-empty="1"]').first();
+  await expect(empty).toBeVisible();
+  await empty.click();
+  await expect(page.getByTestId("empty-note")).toContainText("所选格子未跑");
+  await expect(page.getByTestId("cell-scope")).toContainText("所选 1 个模型 × 1 个数据集");
+  await page.keyboard.press("Escape");
+  await page.getByTestId("f-model").locator("button").first().click();
+  await ds.nth(2).click();
+  const n = await cards();
   await page.getByTestId("show-reports").click();
-  await expect.poll(async () => Number(await page.getByTestId("canvas").getAttribute("data-cards"))).toBeGreaterThan(n);
+  await expect.poll(cards).toBeGreaterThan(n);
 });
 
 test("cell matrix highlights the experiments covering a cell", async ({ page }) => {

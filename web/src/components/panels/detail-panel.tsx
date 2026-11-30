@@ -6,7 +6,9 @@ import { useEffect, useMemo, useState } from "react";
 import { ChevronRight, ChevronsDownUp, Copy, X } from "lucide-react";
 import type { DataCard, ExpCard, Experiment, GArrow, GNode, GraphDoc, NoteRef, Verdict } from "@/lib/types";
 import type { XEdge, XNode, XView } from "@/lib/graph/xview";
-import { gridOf, VERB } from "@/lib/graph/xview";
+import { cellPicked, gridOf, picksCells, VERB } from "@/lib/graph/xview";
+import { ALL_FILTER, type Filter } from "@/lib/graph/filter";
+import { EMPTY_TEXT } from "@/components/flow/exp-node";
 import { loadCard, loadCardIndex } from "@/lib/graph/data";
 import { EDGE_DASH, EDGE_LABEL, kindColor, KIND_LABEL, STATUS_LABEL, type Theme } from "@/lib/graph/palette";
 import { cellTone, datasetLabel, formatPp } from "@/lib/graph/cells";
@@ -58,10 +60,10 @@ function Muted({ children }: { children: React.ReactNode }) {
   return <p className="text-[11.5px] text-muted-foreground">{children}</p>;
 }
 
-function CoverageGrid({ x, models, datasets }: { x: XNode; models: string[]; datasets: string[] }) {
+function CoverageGrid({ x, models, datasets, pick }: { x: XNode; models: string[]; datasets: string[]; pick: (cell: string) => boolean }) {
   if (!x.exp || !x.exp.coverage.per_cell) return <Muted>不按模型 × 数据集划分（{x.members.length} 个成员）</Muted>;
   const cells = gridOf(x.exp, models, datasets);
-  const extra = x.exp.coverage.extra;
+  const extra = x.exp.coverage.extra.filter((e) => pick(e.cell));
   return (
     <div className="space-y-1.5">
       <div className="grid gap-1 text-[10.5px]" style={{ gridTemplateColumns: `minmax(70px,auto) repeat(${datasets.length}, minmax(0,1fr))` }}>
@@ -86,10 +88,11 @@ function CoverageGrid({ x, models, datasets }: { x: XNode; models: string[]; dat
   );
 }
 
-function ResultTable({ x, card, doc }: { x: XNode; card: ExpCard | null; doc: GraphDoc }) {
+function ResultTable({ x, card, doc, pick }: { x: XNode; card: ExpCard | null; doc: GraphDoc; pick: (cell: string) => boolean }) {
   const rows: React.ReactNode[] = [];
+  const cardCells = card ? Object.entries(card.cells).filter(([c]) => pick(c)) : [];
   if (x.kind === "read") {
-    const cells = x.exp ? Object.entries(x.exp.metrics.cells) : x.members.map((m) => [`${m.partition.model}|${m.partition.dataset}`, {
+    const cells = x.exp ? Object.entries(x.exp.metrics.cells).filter(([c]) => pick(c)) : x.members.map((m) => [`${m.partition.model}|${m.partition.dataset}`, {
       router_value: num(m.metrics.router_value), router_minus_fixed: num(m.metrics.router_minus_fixed),
       insert_share: num(m.metrics.insert_share), seeds: m.partition.seeds, n: 1, fixed_value: null }] as const);
     if (cells.length) {
@@ -115,14 +118,14 @@ function ResultTable({ x, card, doc }: { x: XNode; card: ExpCard | null; doc: Gr
     }
   }
   if (card && x.kind === "answers") {
-    const arms = [...new Set(Object.values(card.cells).flatMap((c) => Object.keys((c.accuracy as Record<string, number>) ?? {})))].slice(0, 6);
+    const arms = [...new Set(cardCells.flatMap(([, c]) => Object.keys((c.accuracy as Record<string, number>) ?? {})))].slice(0, 6);
     if (arms.length) {
       rows.push(
         <div key="acc" className="scrollbar-thin overflow-x-auto"><table className="w-full min-w-[380px] whitespace-nowrap text-[11.5px]" data-testid="acc-table">
           <thead className="text-muted-foreground"><tr className="text-left"><th className="font-normal">格子（正确率，种子均值）</th>
             {arms.map((a) => <th key={a} className="text-right font-mono font-normal">{a}</th>)}<th className="text-right font-normal">种子</th></tr></thead>
           <tbody>
-            {Object.entries(card.cells).map(([c, v]) => (
+            {cardCells.map(([c, v]) => (
               <tr key={c} className="border-t border-border/60">
                 <td className="py-0.5 font-mono">{c.replace("|", " × ")}</td>
                 {arms.map((a) => <td key={a} className="text-right font-mono">{pct((v.accuracy as Record<string, number>)?.[a])}</td>)}
@@ -137,7 +140,7 @@ function ResultTable({ x, card, doc }: { x: XNode; card: ExpCard | null; doc: Gr
   if (card && x.kind === "prefill") {
     rows.push(
       <ul key="pf" className="space-y-0.5 text-[11.5px]">
-        {Object.entries(card.cells).map(([c, v]) => (
+        {cardCells.map(([c, v]) => (
           <li key={c}><span className="font-mono">{c.replace("|", " × ")}</span>：
             {Object.entries((v.verdicts as Record<string, number>) ?? {}).map(([k, n]) => `${k} ${n}`).join("，")}</li>
         ))}
@@ -261,13 +264,18 @@ function settingText(v: unknown): string {
 }
 
 /** the "实验设置" table (plan 7.4): what makes the members one experiment, each value with its source file */
-function SettingTable({ exp, label }: { exp: Experiment; label: (id: string) => string }) {
+/** a part of the panel that is the experiment's own and cannot be split by cell (shown while cells are picked) */
+function AllCells({ on }: { on: boolean }) {
+  return on ? <span className="rounded bg-secondary px-1 py-px text-[10px] font-normal text-muted-foreground" data-testid="all-cells">全部格子</span> : null;
+}
+
+function SettingTable({ exp, label, allCells }: { exp: Experiment; label: (id: string) => string; allCells: boolean }) {
   const rows = exp.setting ?? [];
   const marks = Object.entries(exp.member_marks ?? {});
   return (
     <div className="mt-3" data-testid="exp-setting">
       <div className="mb-1 flex items-center gap-2 text-[11.5px] font-medium">
-        实验设置
+        实验设置<AllCells on={allCells} />
         {exp.setting_complete === false && <span className="rounded px-1 text-[10.5px]" style={{ color: "var(--st-partial)", border: "1px solid currentColor" }}>设置未读到</span>}
       </div>
       {rows.length ? (
@@ -323,11 +331,15 @@ function useCard<T extends DataCard | ExpCard>(id: string | null): T | null | un
   return id && state.id === id ? state.card : undefined;
 }
 
-export function CardPanel({ x, doc, view, theme, models, datasets, chain, expanded, onClose, onToggle, onSelect }: {
-  x: XNode; doc: GraphDoc; view: XView; theme: Theme; models: string[]; datasets: string[];
+export function CardPanel({ x, doc, view, theme, models, datasets, filter = ALL_FILTER, chain, expanded, onClose, onToggle, onSelect }: {
+  x: XNode; doc: GraphDoc; view: XView; theme: Theme; models: string[]; datasets: string[]; filter?: Filter;
   chain: { up: Set<string>; down: Set<string> } | null; expanded: boolean;
   onClose: () => void; onToggle: (id: string) => void; onSelect: (id: string) => void;
 }) {
+  // plan 7.5: with picked cells, everything that can be split by cell shows those cells only; the rest says 全部格子
+  const cellsOn = picksCells(filter);
+  const pick = (cell: string) => !cellsOn || cellPicked(filter, cell);
+  const times = x.members.map((m) => m.updated ?? m.created).filter((t): t is string => !!t).sort();
   const [memberPick, setMemberPick] = useState<{ card: string; member: string } | null>(null);
   const [withCard, setWithCard] = useState<Set<string> | null>(null);
   useEffect(() => {
@@ -371,8 +383,9 @@ export function CardPanel({ x, doc, view, theme, models, datasets, chain, expand
           <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-muted-foreground">
             <span>{KIND_LABEL[x.kind]}{x.type === "member" ? " · 成员" : x.type === "reports" ? " · 报告组" : " · 实验"}</span>
             <span className="flex items-center gap-1" style={{ color: x.status === "ok" ? undefined : STATUS_VAR[x.status] }}>
-              <SIcon className={cn("size-3", x.status === "running" && "animate-spin")} />{STATUS_LABEL[x.status]} · {x.done}/{x.total}
+              <SIcon className={cn("size-3", x.status === "running" && "animate-spin")} />{x.empty ? EMPTY_TEXT : `${STATUS_LABEL[x.status]} · ${x.done}/${x.total}`}
             </span>
+            {cellsOn && <span className="rounded border px-1" data-testid="cell-scope">所选 {models.length} 个模型 × {datasets.length} 个数据集</span>}
           </div>
         </div>
         <Button variant="ghost" size="icon-sm" onClick={onClose} aria-label="关闭"><X /></Button>
@@ -384,19 +397,33 @@ export function CardPanel({ x, doc, view, theme, models, datasets, chain, expand
             <ChevronsDownUp />{expanded || x.type === "member" ? "收起成员" : "在图上展开成员"}
           </Button>) : undefined}>
           <p className="mb-2 text-[12px] leading-relaxed">{x.what}</p>
-          <CoverageGrid x={x.type === "member" && x.exp ? { ...x, exp: x.exp } : x} models={models} datasets={datasets} />
+          {x.empty && (
+            <p className="mb-2 rounded-md border border-dashed px-2 py-1.5 text-[12px]" data-testid="empty-note">
+              {EMPTY_TEXT}：所选 {models.length} 个模型 × {datasets.length} 个数据集里没有这张卡的成员；放宽模型 / 数据集筛选能看到它跑过的格子。
+            </p>
+          )}
+          <CoverageGrid x={x.type === "member" && x.exp ? { ...x, exp: x.exp } : x} models={models} datasets={datasets} pick={pick} />
           <div className="mt-2 flex flex-wrap gap-x-4 gap-y-0.5 text-[11px] text-muted-foreground">
-            <span>时间 <b className="font-mono font-medium text-foreground">{fmtTime(x.exp?.time.start ?? x.time)} → {fmtTime(x.exp?.time.end ?? x.time)}</b></span>
-            <span>机器 <b className="font-mono font-medium text-foreground">{(x.exp?.machines ?? [...new Set(x.members.map((m) => m.machine ?? "?"))]).join(", ") || "–"}</b></span>
+            {cellsOn ? (
+              <>
+                <span>时间 <b className="font-mono font-medium text-foreground">{fmtTime(times[0])} → {fmtTime(times[times.length - 1])}</b></span>
+                <span>机器 <b className="font-mono font-medium text-foreground">{[...new Set(x.members.map((m) => m.machine ?? "?"))].join(", ") || "–"}</b></span>
+              </>
+            ) : (
+              <>
+                <span>时间 <b className="font-mono font-medium text-foreground">{fmtTime(x.exp?.time.start ?? x.time)} → {fmtTime(x.exp?.time.end ?? x.time)}</b></span>
+                <span>机器 <b className="font-mono font-medium text-foreground">{(x.exp?.machines ?? [...new Set(x.members.map((m) => m.machine ?? "?"))]).join(", ") || "–"}</b></span>
+              </>
+            )}
           </div>
-          {x.exp && <SettingTable exp={x.exp} label={label} />}
+          {x.exp && <SettingTable exp={x.exp} label={label} allCells={cellsOn} />}
         </Section>
 
         <Section n={2} title="结果说明了什么" testid="sec-results">
-          <ResultTable x={x} card={expCard ?? null} doc={doc} />
+          <ResultTable x={x} card={expCard ?? null} doc={doc} pick={pick} />
         </Section>
 
-        <Section n={3} title={`问题（${issues.length}）`} testid="sec-issues">
+        <Section n={3} title={`问题（${issues.length}）`} testid="sec-issues" extra={<AllCells on={cellsOn && x.type === "exp"} />}>
           {issues.length ? (
             <ul className="list-disc space-y-0.5 pl-4 text-[11.5px]" style={{ color: "var(--st-partial)" }}>
               {issues.slice(0, 30).map((t) => <li key={t}><span className="text-foreground">{t}</span></li>)}
@@ -409,7 +436,8 @@ export function CardPanel({ x, doc, view, theme, models, datasets, chain, expand
                   aria-label="选择成员" onChange={(e) => setMemberPick({ card: x.id, member: e.target.value })} data-testid="member-pick">
             {x.members.slice(0, 200).map((m) => <option key={m.id} value={m.id}>{m.partition.model ?? ""} {m.partition.dataset ?? ""} {m.partition.seeds.length ? `s${m.partition.seeds.join(",")}` : ""} {m.label.slice(-40)}{x.exp?.member_marks?.[m.id] ? ` · ${x.exp.member_marks[m.id].split("：")[0]}` : ""}</option>)}
           </select>) : undefined}>
-          {card === undefined ? <Muted>读取数据卡片…</Muted> : card === null ? <Muted>这个成员没有数据卡片（没有数据文件，或卡片还没生成）</Muted> : (
+          {!member ? <Muted>{x.empty ? `${EMPTY_TEXT}：没有成员的数据卡片` : "没有成员"}</Muted>
+            : card === undefined ? <Muted>读取数据卡片…</Muted> : card === null ? <Muted>这个成员没有数据卡片（没有数据文件，或卡片还没生成）</Muted> : (
             <div className="space-y-3">
               <Analysis card={card} />
               <DataCardView card={card} />
@@ -420,7 +448,7 @@ export function CardPanel({ x, doc, view, theme, models, datasets, chain, expand
         <Section n={5} title="怎么生成的" testid="sec-made">
           {x.exp?.scripts && x.exp.scripts.length > 0 && (
             <div className="mb-2 text-[11.5px]" data-testid="exp-scripts">
-              <div className="text-muted-foreground">{x.exp.scripts.length > 1 ? `${x.exp.scripts.length} 种脚本` : "脚本"}（模型 / 数据集 / 种子写成 {"{M}"} / {"{D}"} / {"{seed}"}）：</div>
+              <div className="text-muted-foreground">{x.exp.scripts.length > 1 ? `${x.exp.scripts.length} 种脚本` : "脚本"}（模型 / 数据集 / 种子写成 {"{M}"} / {"{D}"} / {"{seed}"}）<AllCells on={cellsOn} />：</div>
               <ul className="space-y-0.5">{x.exp.scripts.map((s) => <li key={s.text} className="break-all">{s.text} <span className="text-muted-foreground">×{s.count}</span></li>)}</ul>
             </div>
           )}
@@ -449,7 +477,8 @@ export function CardPanel({ x, doc, view, theme, models, datasets, chain, expand
           </ul>
         </Section>
 
-        <Section n={6} title={`附件和记录（${attachments.length + notes.length}）`} testid="sec-more">
+        <Section n={6} title={`附件和记录（${attachments.length + notes.length}）`} testid="sec-more"
+                 extra={<AllCells on={cellsOn && attachments.length > 0} />}>
           {attachments.length > 0 && (
             <ul className="mb-3 space-y-0.5 text-[11.5px]">
               {attachments.slice(0, 12).map((r) => <li key={r.id} className="truncate font-mono" title={r.paths[0]}>{KIND_LABEL[r.kind]} · {r.label}</li>)}
@@ -493,7 +522,7 @@ export function EdgePanel({ e, doc, view, onClose, onSelect }: { e: XEdge; doc: 
           {" "}到 <button type="button" className="font-medium underline decoration-dotted underline-offset-2" onClick={() => onSelect(e.target)}>{titleOf.get(e.target)}</button>
         </p>
         <div className="flex flex-wrap gap-x-4 gap-y-0.5 text-muted-foreground">
-          <span>步骤 <b className="font-mono text-foreground">{e.count}</b></span>
+          <span>步骤 <b className="font-mono text-foreground">{e.count}</b>{e.allCount !== e.count ? `（所选格子；全部格子 ${e.allCount}）` : ""}</span>
           <span>成功 <b className="font-mono text-foreground">{ok}</b> / 失败 <b className="font-mono text-foreground">{failed}</b> / 产出 <b className="font-mono text-foreground">{outs.length}</b></span>
           <span>来源 <b className="text-foreground">{EDGE_LABEL[e.edgeSource]}</b></span>
           <span>机器 <b className="font-mono text-foreground">{machines.join(", ")}</b></span>
