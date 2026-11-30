@@ -116,6 +116,15 @@ def _base(rel: str) -> str:
     return rel.rsplit("/", 1)[-1]
 
 
+def _join(parent: str, name: str) -> str:
+    return f"{parent}/{name}" if parent else name
+
+
+# a route / assignment file named in a run's own logs ("... assign /<out>/<dir>/<cell>.assign.json")
+_ROUTE_FILE = re.compile(r"[^\s'\"=,;()]+\.(?:assign|route)(?:_[A-Za-z0-9]+)?\.json")
+_LOG_SUFFIX = (".log", ".txt", ".sh", ".env")
+
+
 def _read_text(path: str, limit: int = 1 << 16) -> str:
     try:
         with open(path, "rb") as f:
@@ -213,6 +222,7 @@ class Scanner:
         self.ptail_by_root: dict[str, list[str]] = collections.defaultdict(list)
         self.routing_index: dict[tuple, str] = {}
         self.routing_by_stem: dict[str, str] = {}
+        self.routing_by_path: dict[str, str] = {}      # every file of a routing (route / assign / missing) -> routing
         self.probe_by_dir: dict[str, list[str]] = collections.defaultdict(list)
         sch = cfg.get("scheduler") or {}
         aroot = os.environ.get("ATTPATT_ROOT") or sch.get("attpatt_root")
@@ -586,9 +596,15 @@ class Scanner:
         tid = M.output_id(ta, "routing")
         choices = d.get("choices") or {}
         ins = [1 if any(v is not None for v in (c.values() if isinstance(c, dict) else [c])) else 0 for c in choices.values()]
-        paths = [rel] + [p for p in (rel[:-5] + ".assign.json", rel[:-5] + ".missing.json") if p in self.tree.files]
+        # the assignments written next to the route file: <stem>.route.assign.json, or <stem>.assign.json and per-seed
+        # <stem>.assign_s11.json (method routers); <stem>[.route].missing.json
+        side = [rel[:-5] + ".assign.json", rel[:-5] + ".missing.json"]
+        side += sorted(_join(_parent(rel), k) for k in self.tree.dirs.get(_parent(rel), [])
+                       if k.endswith(".json") and k.startswith((stem + ".assign", stem + ".missing")))
+        paths = [rel] + [p for p in dict.fromkeys(side) if p in self.tree.files]
         for p in paths:
             self.claim(p)
+            self.routing_by_path[p] = tid
         self.g.add_node(M.Node(id=tid, kind="routing", label=stem, partition=tpart, arms=list(d.get("candidates") or []),
                                machine=self.copied.get(rel.split("/")[0], self.machine), paths=paths, created=iso(mt),
                                updated=iso(mt), metrics={"questions": len(choices), "insert_share": _mean(ins)},
@@ -626,8 +642,13 @@ class Scanner:
         else:
             issues.append("no route file found for this read")
         for r in self.routed:
-            if r.get("model") == model and r.get("dataset") == dataset and r.get("seed") == seed and \
-                    r.get("prefix") == prefix and r.get("id"):
+            if not r.get("id") or r["id"] in sources:
+                continue
+            if routing and r.get("routing") == routing and r.get("routing_source") == "structural":
+                inputs.append(r["id"])                  # the run's own log names this routing's assignment
+                sources[r["id"]] = "structural"
+            elif r.get("model") == model and r.get("dataset") == dataset and r.get("seed") == seed and \
+                    r.get("prefix") == prefix:
                 inputs.append(r["id"])
                 sources[r["id"]] = "convention"
         if suite and seed is not None:
@@ -673,6 +694,21 @@ class Scanner:
             self.g.add_arrow(a)
         self.g.add_event(iso(mt), "read", nid, stem)
 
+    def recorded_routing(self, *dirs: str) -> str | None:
+        """the routing whose route / assignment file a run's own logs name (launch log, environment, scripts directly in
+        the run's directories), when the run's name does not follow the routing's name"""
+        for d in dirs:
+            for name in sorted(self.tree.dirs.get(d, [])):
+                p = _join(d, name)
+                if p not in self.tree.files or not name.endswith(_LOG_SUFFIX):
+                    continue
+                for m in _ROUTE_FILE.finditer(_read_text(self.tree.abs(p))):
+                    ref = m.group(0)
+                    for cand in (self._rel(ref), _join(d, ref)):
+                        if cand in self.routing_by_path:
+                            return self.routing_by_path[cand]
+        return None
+
     def scan_routed(self) -> None:
         for r in self.routed:
             rel = r["rel"]
@@ -688,12 +724,17 @@ class Scanner:
             dataset, split = self.vocab.suite_info(suite)
             r.update(model=model, dataset=dataset, seed=seed, prefix=prefix, suite=suite)
             routing = self.routing_index.get((model, dataset, prefix, seed))
+            source = "convention"
+            if not routing:
+                routing = self.recorded_routing(rel, run_rel)
+                source = "structural"
+            r.update(routing=routing, routing_source=source if routing else None)
             part = M.partition(model, dataset, split, [seed] if seed is not None else [])
             inputs = [routing] if routing else []
             aid = M.arrow_id("generate_routed", inputs, {"dir": rel}, part)
             nid = M.output_id(aid, "answers")
             first_t, last_t, size = self.span(rel)
-            issues = [] if routing else ["routing for this run not found by name"]
+            issues = [] if routing else ["routing for this run not found by name or in its logs (upstream not recorded)"]
             arms_txt = _read_text(os.path.join(self.tree.abs(rel), "arms.txt"))
             arms = self.ad.parse_arms(arms_txt) if arms_txt else {}
             status = "running" if self.running(self.tree.abs(run_rel)) else "ok"
@@ -711,7 +752,7 @@ class Scanner:
                                                             self.model_table, (self.tree.abs(run_rel),),
                                                             parse_arms=self.ad.parse_arms)))
             self.g.add_arrow(M.Arrow(id=aid, type="generate_routed", inputs=inputs, outputs=[nid], params={"dir": rel},
-                                     script="routed test run", edge_source="convention",
+                                     script="routed test run", edge_source=source if routing else "convention",
                                      status="running" if status == "running" else "ok"))
             self.g.add_event(iso(last_t), "node", nid, f"{run}/{suite}")
             r["id"] = nid

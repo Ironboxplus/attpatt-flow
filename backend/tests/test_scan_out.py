@@ -102,6 +102,42 @@ def test_router_routing_read_chain(out_tree, cfg):
     assert conv and any(g.nodes[i].label == "modela_1b_v4r11/dsa_test" for a in conv for i in a.inputs)
 
 
+def test_routed_run_found_by_the_assign_file_its_log_records(out_tree, cfg):
+    """plan 7.7: a routed run whose name does not follow the routing's name (method routers write <cell>.route.json and
+    <cell>.assign.json); its routed.log records the assignment file it ran, which belongs to a routing node"""
+    from conftest import _j, _w
+    ins = out_tree / "ins_20260102"
+    route = {"method": "InsMKL-v1 (w70)", "candidates": ["p2"], "tau": 0.1, "choices": {"q1": None},
+             "train_npz": str(ins / "repr" / "ma_dsa.npz")}
+    _j(ins / "ma_dsa.route.json", route)
+    _j(ins / "ma_dsa.assign.json", {"q1": ["p2s0"]})
+    _j(ins / "ma_dsa.read.json", {"router_value": 0.5, "fixed_value": 0.25, "missing_routed_answers": 0})
+    rs = out_tree / "gc_20260101" / "modela_1b_insmkl1_r11" / "dsa_test"
+    _w(rs / "arms.txt", "b0=x; p2s0=<eos>")
+    _j(rs / "assign.json", {"q1": ["p2s0"]})
+    _w(rs / "routed.log", f"[2026-01-02 03:04:05] routed test run: modela_1b dsa_test seed 11 gpu 5 arms {rs / 'arms.txt'} "
+                          f"assign {ins / 'ma_dsa.assign.json'}\n[2026-01-02 03:14:05] routed test run exit 0\n")
+    # a per-seed assignment file of the same routing (<cell>.assign_s12.json)
+    _j(ins / "ma_dsa.assign_s12.json", {"q1": []})
+    r12 = out_tree / "gc_20260101" / "modela_1b_insmkl2_r12" / "dsa_test"
+    _w(r12 / "arms.txt", "b0=x; p2s0=<eos>")
+    _j(r12 / "assign.json", {"q1": []})
+    _w(r12 / "routed.log", f"routed test run: modela_1b dsa_test seed 12 assign {ins / 'ma_dsa.assign_s12.json'}\n")
+    g = _inv(out_tree, cfg)
+    run12 = _by_label(g, "answers")["modela_1b_insmkl2_r12/dsa_test"]
+    made12 = [a for a in g.arrows.values() if run12.id in a.outputs][0]
+    assert [g.nodes[i].kind for i in made12.inputs] == ["routing"]
+    run = _by_label(g, "answers")["modela_1b_insmkl1_r11/dsa_test"]
+    made = [a for a in g.arrows.values() if run.id in a.outputs][0]
+    assert made.type == "generate_routed" and len(made.inputs) == 1
+    routing = g.nodes[made.inputs[0]]
+    assert routing.kind == "routing" and "ins_20260102/ma_dsa.route.json" in routing.paths
+    assert not any("not found" in i for i in run.issues)
+    read = _by_label(g, "read")["ma_dsa"]
+    into = [a for a in g.arrows.values() if read.id in a.outputs][0]
+    assert run.id in into.inputs and routing.id in into.inputs
+
+
 def test_router_trained_on_test_data_is_flagged(out_tree, cfg):
     g = _inv(out_tree, cfg)
     flagged = [n for n in g.nodes.values() if n.kind == "router" and any("test-side" in i for i in n.issues)]

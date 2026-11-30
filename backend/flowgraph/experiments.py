@@ -549,7 +549,8 @@ def group(g: M.Graph, cfg: dict) -> dict:
             in_eids = ["e_" + M.h(["experiment", key_of_node[i]]) for i in rep_sig.get("input_nodes", [])
                        if i in key_of_node]
             fields_of[eid] = dict(rep_sig.get("fields") or {}, inputs=sorted(set(in_eids)) or None)
-        sid = collections.Counter(step_of[m.id] for m in members).most_common(1)[0][0]
+        # unclassified items are not steps of the flow (plan 7.7): no step
+        sid = collections.Counter(step_of.get(m.id) for m in members).most_common(1)[0][0]
         exps.append({
             "id": eid, "kind": kind, "key": key, "_pathkey": key_of(rep, cfg), "stage": stage, "title": " · ".join(title_bits),
             "step": sid,
@@ -618,7 +619,8 @@ def steps_of(exps: list[dict], g: M.Graph, cells: list[str], flow: dict) -> list
     coverage, counts and issues summed over the variants"""
     by_step: dict[str, list[dict]] = collections.defaultdict(list)
     for e in exps:
-        by_step[e["step"]].append(e)
+        if e["step"]:                                      # unclassified items: no step, not on the canvas
+            by_step[e["step"]].append(e)
     out = []
     order = sorted(by_step, key=lambda s: (flow["steps"][s]["stage"], flow["steps"][s]["title"]))
     for sid in order:

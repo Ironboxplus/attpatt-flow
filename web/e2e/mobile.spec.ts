@@ -145,7 +145,7 @@ test("cell overview sheet: tapping a cell shows its numbers, then goes to the gr
 test("tap a card: details sheet at half height, drag up to full screen, drag down to close", async ({ page }) => {
   await open(page);
   // the read cards are further right: tapCard pans there first
-  await tapCard(page, "read", "读数 · v4");
+  await tapCard(page, "read", "读数");
   const sheet = page.getByTestId("detail-sheet");
   await expect(sheet).toBeVisible();
   await expect(sheet).toHaveAttribute("data-snap", "half");

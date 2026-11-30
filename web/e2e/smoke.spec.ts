@@ -34,7 +34,7 @@ test("side panel of a read step: summary, aggregation table, data card; a varian
   await page.getByRole("dialog").getByRole("button", { name: "读数", exact: true }).click();
   await page.keyboard.press("Escape");
   // the read step of the tree (the reads copied from another machine have no files here, so no data card)
-  const read = page.locator('.react-flow__node:has([data-kind="read"])').filter({ hasText: REAL ? "" : "读数 · v4" }).first();
+  const read = page.locator('.react-flow__node:has([data-kind="read"])').filter({ hasText: "读数" }).first();
   await expect(read).toBeVisible({ timeout: 15_000 });
   await read.click();
   const panel = page.getByTestId("side-panel");
@@ -83,6 +83,8 @@ test("edge labels near, hidden far, edge panel on click", async ({ page }) => {
   await expect(page.getByTestId("edge-panel")).toBeVisible();
   await expect(page.getByTestId("edge-panel")).toContainText("这条线做了什么");
   await shot(page, "edge-panel");
+  // the panel covers the right edge of the canvas (where the fit-view control is): close it first
+  await page.getByTestId("edge-panel").getByRole("button", { name: "关闭" }).click();
   await page.locator(".react-flow__controls-fitview").click();
   await expect(page.getByTestId("edge-label")).toHaveCount(0, { timeout: 5_000 });
 });

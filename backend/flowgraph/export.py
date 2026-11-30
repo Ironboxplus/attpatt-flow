@@ -143,8 +143,10 @@ def validate(d: dict, extra_ids: set | None = None) -> list[str]:
             if v in in_step:
                 errs.append(f"variant {v} in two steps")
             in_step.add(v)
-    if d.get("steps") is not None and in_step != exp_ids:
-        errs.append(f"{len(exp_ids - in_step)} experiments in no step")
+    # every experiment is a variant of a step, except the unclassified items (not steps of the flow, plan 7.7)
+    stepped = {x["id"] for x in d.get("experiments") or [] if x.get("kind") != "unclassified"}
+    if d.get("steps") is not None and in_step != stepped:
+        errs.append(f"{len(stepped - in_step)} experiments in no step")
     return errs
 
 

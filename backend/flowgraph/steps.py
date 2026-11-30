@@ -2,16 +2,18 @@
 
   step key = kind + role + method family + the set of the upstream steps' keys, bottom-up in topological order
     role     the split (train / test); answers made from a routing decision are "routed"
-    family   router / routing / read / probe / screen only: the method (router files), the read rule or the probe /
-             screen name, without the parameters in brackets; feature set, learner, rule and parameters are variants
+    family   router / routing / read only: a method name written in the file's content, without the parameters in
+             brackets and the version (plan 7.7); names from file names, feature set, learner, rule, parameters and
+             probe / screen script names are variants
     upstream the steps of the input nodes of the arrows that produced the node (question sets have none)
 
 So one data step feeding two methods draws two branches, a step with two upstream steps draws two incoming edges, and
 two method lines keep their own router / routing / read cards.  Insertion arms, models, datasets, seeds, setting
 signatures and run roots never split a step (they are dimensions or variants inside it).
 
-Long tail: an upstream combination held by <= TAIL members of one kind + role + family that is not upstream of any
-read is merged into the largest step of that kind + role + family, its members marked "上游不同"."""
+Merges inside one kind + role + family, members marked "上游不同": no recorded upstream -> the largest card with one;
+upstream steps a subset of another card's -> that card (edges are the union); an upstream combination held by <= TAIL
+members that is not upstream of any read -> the largest card.  Unclassified items are not steps (not on the canvas)."""
 from __future__ import annotations
 
 import collections
@@ -21,7 +23,8 @@ from . import model as M
 
 TAIL = 2
 ATTACH = ("report", "note")
-FAMILY_KINDS = ("router", "routing", "read", "probe", "screen")
+FAMILY_KINDS = ("router", "routing", "read")
+NOT_STEPS = ATTACH + ("unclassified",)           # not steps of the flow: not on the canvas (plan 7.7)
 KIND_STAGE = {"qset": 0, "answers": 1, "prefill": 2, "ptail": 2, "screen": 3, "router": 3, "probe": 3, "routing": 4,
               "read": 5, "unclassified": 6}
 ROUTED_STAGE = 4.5
@@ -50,25 +53,21 @@ _PARAMS = re.compile(r"\s*[\(\[\{].*$")
 
 _VERSION = re.compile(r"[-_]v\d+$")
 _DATE_TAIL = re.compile(r"[-_]?20\d{6}.*$")
-_NAME_HEAD = re.compile(r"[A-Za-z]+\d*")
 
 
 def family_of(n: M.Node) -> str | None:
-    """the method family: the method / read rule / name without its parameters (brackets), version suffix ("-v2") or
-    date; a method that is only a file-name prefix ("v4m", "old_qwen3_router_...") is a variant of the script named
-    by its leading word ("v4", "old")"""
+    """the method family (plan 7.7): a method name written in the file's content, without its parameters (brackets),
+    version suffix ("-v2") or date.  A name taken from the file name ("v4", "v4n", "old_...", "default") is a file of
+    the one unnamed router flow, not a method: no family.  Probes and screens have no family (script names are
+    variants inside one card)."""
     if n.kind not in FAMILY_KINDS:
         return None
-    f = {"read": "read_rule", "probe": "name", "screen": "name"}.get(n.kind, "method")
-    x = n.setting.get(f) or {}
+    x = n.setting.get("read_rule" if n.kind == "read" else "method") or {}
     v = x.get("value")
-    if v is None:
-        return "?"
+    if v is None or "(file name" in str(x.get("from") or ""):
+        return None
     v = _DATE_TAIL.sub("", _VERSION.sub("", _PARAMS.sub("", str(v)).strip()))
-    if n.kind in ("router", "routing", "read") and "(file name" in str(x.get("from") or ""):
-        m = _NAME_HEAD.match(v)
-        v = m.group(0) if m else v
-    return v or "?"
+    return v or None
 
 
 def role_of(n: M.Node, routed: set) -> str | None:
@@ -91,7 +90,7 @@ def assign(g: M.Graph) -> dict:
             for i in a.inputs:
                 consumers[i].append(o)
     routed = {o for a in g.arrows.values() if a.type == "generate_routed" for o in a.outputs}
-    nodes = {k: n for k, n in g.nodes.items() if n.kind not in ATTACH}
+    nodes = {k: n for k, n in g.nodes.items() if n.kind not in NOT_STEPS}
     # nodes upstream of a read (a long-tail step there is kept: it feeds a result)
     feeds_read: set[str] = set()
     todo = [k for k, n in nodes.items() if n.kind == "read"]
@@ -148,41 +147,48 @@ def assign(g: M.Graph) -> dict:
             by_family[k[:3]].append(s)
             by_kind[k[:2]].append(s)
         size = lambda s: (len(members[s]), s)  # noqa: E731
+        # the upstream steps of a card so far: the union over its members (merged members included)
+        allup = {s: set().union(*(set(memo[m][3]) for m in members[s])) for s in keys}
         changed = False
         for s, k in sorted(keys.items()):
             if s in canon:
                 continue
-            fam = [x for x in by_family[k[:3]] if x not in canon]
-            big_fam = max(fam, key=size)
-            if not k[3] and k[0] != "qset" and big_fam != s and keys[big_fam][3]:
-                # no upstream recorded: the step of its family that has one (the upstream is unknown, not other)
-                canon[s] = big_fam
+            fam = [x for x in by_family[k[:3]] if x != s and x not in canon]
+            with_up = [x for x in fam if keys[x][3]]
+            if not k[3] and k[0] != "qset" and with_up:
+                # no upstream recorded: the step of its kind + role + family that has one (unknown, not another flow)
+                canon[s] = max(with_up, key=size)
                 changed = True
                 continue
-            if len(members[s]) <= TAIL and not any(m in feeds_read for m in members[s]):
-                # a method line (router / routing / read) only into its own family; named probes and screens into the
-                # largest card of their kind
-                pool = by_family[k[:3]] if k[0] in ("router", "routing", "read") else by_kind[k[:2]]
-                same = [x for x in pool if x != s and x not in canon]
-                if same:
-                    canon[s] = max(same, key=size)
-                    changed = True
+            sup = [x for x in fam if allup[s] and allup[s] <= allup[x] and (allup[s] < allup[x] or size(x) > size(s))]
+            if sup:
+                # its upstream steps are a subset of another card's: one card, the incoming edges are the union
+                canon[s] = max(sup, key=size)
+                changed = True
+                continue
+            if len(members[s]) <= TAIL and not any(m in feeds_read for m in members[s]) and fam:
+                # a rare upstream combination: the largest card of its kind + role + family
+                canon[s] = max(fam, key=size)
+                changed = True
         if not changed:
             break
     for nid in sorted(nodes):
         s0 = raw[nid]
         k = memo[nid]
-        info[nid] = {"id": resolve(s0), "kind": k[0], "role": k[1], "family": k[2], "up": list(k[3]),
-                     "tail": resolve(s0) != s0}
+        info[nid] = {"id": resolve(s0), "kind": k[0], "role": k[1], "family": k[2],
+                     "up": sorted({resolve(u) for u in k[3]}), "tail": resolve(s0) != s0}
     steps: dict[str, dict] = {}
     for nid, x in info.items():
         if x["tail"]:
             continue
-        steps.setdefault(x["id"], {"id": x["id"], "kind": x["kind"], "role": x["role"], "family": x["family"],
-                                   "up": x["up"]})
+        steps.setdefault(x["id"], {"id": x["id"], "kind": x["kind"], "role": x["role"], "family": x["family"]})
     for nid, x in info.items():                       # a step made only of merged members keeps its target's info
-        steps.setdefault(x["id"], {"id": x["id"], "kind": x["kind"], "role": x["role"], "family": x["family"],
-                                   "up": x["up"]})
+        steps.setdefault(x["id"], {"id": x["id"], "kind": x["kind"], "role": x["role"], "family": x["family"]})
+    ups: dict[str, set] = collections.defaultdict(set)
+    for x in info.values():                           # the upstream steps of a card: the union over its members
+        ups[x["id"]] |= set(x["up"])
+    for s in steps.values():
+        s["up"] = sorted(ups[s["id"]] - {s["id"]})
     for s in steps.values():                          # the other families merged into a step (long tail)
         fams = collections.Counter(x["family"] for x in info.values() if x["id"] == s["id"] and x["family"])
         s["families"] = len(fams)

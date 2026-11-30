@@ -27,6 +27,18 @@ test("one card per step: at most 20 cards, each with its numbers", async ({ page
   await expect(page.getByTestId("step-numbers").first()).toContainText("成员");
 });
 
+test("plan 7.7: no unclassified card; one screen card and one probe card, without script names", async ({ page }) => {
+  await open(page);
+  await page.locator(".react-flow__controls-fitview").click();
+  await page.waitForTimeout(900);
+  expect(await page.locator('[data-testid="xcard"][data-kind="unclassified"]').count()).toBe(0);
+  for (const kind of ["screen", "probe"]) {
+    const cards = page.locator(`[data-testid="xcard"][data-kind="${kind}"]`);
+    await expect(cards).toHaveCount(1);
+    expect((await cards.first().getAttribute("title"))?.split("\n")[0]).toBe(kind === "screen" ? "插法筛选" : "探针");
+  }
+});
+
 test("an answers step shows its aggregation table (no insertion first); expanding shows its variants", async ({ page }) => {
   await open(page);
   const before = await cards(page);
