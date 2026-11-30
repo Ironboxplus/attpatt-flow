@@ -178,6 +178,8 @@ export interface Step {
   up?: string[];
   /** members whose upstream combination was rare (or not recorded), merged into this step: "上游不同" */
   tail_members?: string[];
+  /** of those, the members with no recorded upstream at all: "上游未记录" */
+  unrecorded_members?: string[];
 }
 
 /** cards/step_<id>.json: the step's table, rows by kind, columns = model|dataset cells */

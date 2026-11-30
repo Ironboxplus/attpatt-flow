@@ -663,8 +663,12 @@ def steps_of(exps: list[dict], g: M.Graph, cells: list[str], flow: dict) -> list
         if repl:
             issues.append(f"已被替代：{repl} 个成员")
         tail = [m for m in members if (flow["nodes"].get(m) or {}).get("tail")]
-        if tail:
-            issues.append(f"上游不同：{len(tail)} 个成员的上游组合只出现 ≤ {ST.TAIL} 次或没有记录上游，并在这张卡里")
+        unrec = [m for m in tail if flow["nodes"][m].get("unrecorded")]
+        if unrec:
+            issues.append(f"上游未记录：{len(unrec)} 个成员找不到生成它的上游（名字和日志里都没有），并在这张卡里")
+        if len(tail) > len(unrec):
+            issues.append(f"上游不同：{len(tail) - len(unrec)} 个成员的上游组合只出现 ≤ {ST.TAIL} 次或是本卡上游的子集，"
+                          "并在这张卡里")
         statuses = [e["status"] for e in vs]
         status = next((s for s in STATUS_RANK if s in statuses), "ok")
         starts = sorted(e["time"]["start"] for e in vs if e["time"]["start"])
@@ -672,7 +676,7 @@ def steps_of(exps: list[dict], g: M.Graph, cells: list[str], flow: dict) -> list
         out.append({
             "id": sid, "role": info["role"], "family": info["family"], "up": [u for u in info["up"] if u in by_step],
             "kind": kind, "stage": stage, "title": title, "what": what,
-            "variants": [e["id"] for e in vs], "members": members, "tail_members": tail,
+            "variants": [e["id"] for e in vs], "members": members, "tail_members": tail, "unrecorded_members": unrec,
             "coverage": {"cells": in_cells, "extra": extra, "missing": missing, "per_cell": per_cell},
             "done": sum(e["done"] for e in vs), "total": sum(e["total"] for e in vs), "counts": counts,
             "status": status,

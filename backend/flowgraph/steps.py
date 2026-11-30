@@ -123,9 +123,10 @@ def assign(g: M.Graph) -> dict:
             n = nodes[nid]
             ins = [i for a in producers.get(nid, []) for i in a.inputs if i in nodes and i != nid]
             ups = sorted({resolve(step_id(key(i))) for i in ins})
-            # a routing decision belongs to its router's method line, a read to its routing decision's
+            # a routing decision belongs to its router's method line, a read and routed answers to their routing
+            # decision's
             fam = family_of(n)
-            line = {"routing": "router", "read": "routing"}.get(n.kind)
+            line = "routing" if nid in routed else {"routing": "router", "read": "routing"}.get(n.kind)
             if line:
                 fams = sorted({key(i)[2] for i in ins if nodes[i].kind == line and len(key(i)) > 2 and key(i)[2]})
                 fam = "+".join(fams) if fams else fam
@@ -156,7 +157,8 @@ def assign(g: M.Graph) -> dict:
             fam = [x for x in by_family[k[:3]] if x != s and x not in canon]
             with_up = [x for x in fam if keys[x][3]]
             if not k[3] and k[0] != "qset" and with_up:
-                # no upstream recorded: the step of its kind + role + family that has one (unknown, not another flow)
+                # no upstream recorded: the card of its kind + role + its own family (none: the card with no method
+                # family) that has one; never a named method line it does not name itself (plan 7.7 review)
                 canon[s] = max(with_up, key=size)
                 changed = True
                 continue
@@ -175,8 +177,10 @@ def assign(g: M.Graph) -> dict:
     for nid in sorted(nodes):
         s0 = raw[nid]
         k = memo[nid]
+        tail = resolve(s0) != s0
         info[nid] = {"id": resolve(s0), "kind": k[0], "role": k[1], "family": k[2],
-                     "up": sorted({resolve(u) for u in k[3]}), "tail": resolve(s0) != s0}
+                     "up": sorted({resolve(u) for u in k[3]}), "tail": tail,
+                     "unrecorded": tail and not k[3]}         # merged because no upstream was recorded
     steps: dict[str, dict] = {}
     for nid, x in info.items():
         if x["tail"]:

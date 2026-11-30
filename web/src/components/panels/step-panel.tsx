@@ -105,7 +105,9 @@ export function StepPanel({ x, doc, view, theme, models, datasets, filter = ALL_
   const all = useMemo(() => st.members.map((id) => nodeById.get(id)).filter((n): n is GNode => !!n)
     .filter((n) => !cellsOn || cellPicked(filter, `${n.partition.model}|${n.partition.dataset}`)), [st, nodeById, cellsOn, filter]);
   const tail = new Set(st.tail_members ?? []);
-  const rows = useMemo(() => all.map((n) => ({ n, marks: [...memberMarks(n, expOf.get(n.id) ?? null), ...(tail.has(n.id) ? ["上游不同"] : [])] })),
+  const unrecorded = new Set(st.unrecorded_members ?? []);
+  const upMark = (id: string) => (unrecorded.has(id) ? ["上游未记录"] : tail.has(id) ? ["上游不同"] : []);
+  const rows = useMemo(() => all.map((n) => ({ n, marks: [...memberMarks(n, expOf.get(n.id) ?? null), ...upMark(n.id)] })),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [all, expOf, st]);
   const shown = rows.filter(({ n, marks }) => !q || `${n.label} ${n.partition.model ?? ""} ${n.partition.dataset ?? ""} ${marks.join(" ")}`
