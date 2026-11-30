@@ -25,7 +25,6 @@ export default defineConfig({
     baseURL: `http://127.0.0.1:${port}`,
     viewport: { width: 1600, height: 960 },
     deviceScaleFactor: 1,
-    channel: process.env.CI ? undefined : "chrome",
   },
   projects: [
     { name: "desktop", testIgnore: MOBILE },

@@ -195,6 +195,31 @@ def test_unclassified_is_not_a_step_and_screens_probes_are_one_card_each():
     assert len({step_of(res, n)["id"] for n in pr}) == 1 and step_of(res, pr[0])["title"] == "探针"
 
 
+def test_unrecorded_upstream_never_joins_a_named_method_card():
+    """plan 7.7 review: routed runs without a recorded routing go to the routed card with no method family, marked
+    上游未记录; never to a named method line (an older run cannot belong to a method that appeared later)"""
+    pt = pre("pf/modela_1b/dsa_test/x", split="test", seed=11)
+    ik = node("router", "ins/ma_dsa.route.json", {"method": F("InsMKL-v1 (w70)")})
+    ir = node("routing", "ins/ma_dsa.assign.json", {"method": F("InsMKL-v1 (w70)")}, split="test")
+    named = [ans(f"g/modela_1b_insmkl1_r{i}/dsa_test/modela_1b", "modela_1b", "dsa", i, ans_setting(), split="test")
+             for i in range(11, 16)]
+    vk = node("router", "rt/v4_ma_dsa.route.json", {"method": FN("v4", "rt/v4_ma_dsa.route.json")})
+    vr = node("routing", "rt/v4_ma_dsa.assign.json", {"method": FN("v4", "rt/v4_ma_dsa.route.json")}, split="test")
+    plain = [ans(f"g/modela_1b_v4r{i}/dsa_test/modela_1b", "modela_1b", "dsa", i, ans_setting(), split="test")
+             for i in (11, 12)]
+    lone = [ans(f"pc/table_{i}/dsa_test/modela_1b", "modela_1b", "dsa", i, ans_setting(), split="test") for i in (11, 12, 13)]
+    arrows = [arrow(1, "route", [ik], [ir]), arrow(2, "generate_routed", [ir], named), arrow(3, "route", [vk, pt], [vr]),
+              arrow(4, "generate_routed", [vr], plain)] + [arrow(10 + i, "generate_routed", [], [n]) for i, n in enumerate(lone)]
+    res = experiments.group(graph(pt, ik, ir, *named, vk, vr, *plain, *lone, arrows=arrows), CFG)
+    ins_card, plain_card = step_of(res, named[0]), step_of(res, plain[0])
+    assert ins_card is not plain_card
+    assert ins_card["title"] == "按路由生成的回答 · InsMKL"
+    assert all(step_of(res, n) is plain_card for n in lone)
+    assert sorted(plain_card["unrecorded_members"]) == sorted(n.id for n in lone)
+    assert any(x.startswith("上游未记录") for x in plain_card["issues"])
+    assert not ins_card.get("unrecorded_members")
+
+
 def test_a_real_shaped_flow_has_at_most_20_cards():
     """the shape of the real snapshot (plan 7.7 section 6): file-name router variants, a named method line, reads with
     and without routed answers, probes and screens under many script names, routed runs without a recorded upstream"""
