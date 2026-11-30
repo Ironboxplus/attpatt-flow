@@ -17,6 +17,7 @@ import { Canvas } from "@/components/flow/canvas";
 import { CellMatrix } from "@/components/panels/cell-matrix";
 import { Tray } from "@/components/panels/tray";
 import { CardPanel, EdgePanel } from "@/components/panels/detail-panel";
+import { StepPanel } from "@/components/panels/step-panel";
 import { Timeline } from "@/components/panels/timeline";
 import { FilterBar, type FilterOptions } from "@/components/panels/filter-bar";
 import { SearchDialog } from "@/components/panels/search";
@@ -81,8 +82,13 @@ const SideHost = memo(function SideHost({ doc, view, theme, models, datasets, fi
             <p className="mt-2 text-[12px] text-muted-foreground">读取…</p>
           </div>
         ) : selectedNode ? (
-          <CardPanel key={selectedNode.id} x={selectedNode} doc={doc} view={view} theme={theme} models={models} datasets={datasets} filter={filter}
-                     chain={chain} expanded={expanded.has(selectedNode.id)} onClose={close} onToggle={onToggle} onSelect={onSelect} />
+          selectedNode.type === "step" ? (
+            <StepPanel key={selectedNode.id} x={selectedNode} doc={doc} view={view} theme={theme} models={models} datasets={datasets} filter={filter}
+                       onClose={close} onToggle={onToggle} onSelect={onSelect} />
+          ) : (
+            <CardPanel key={selectedNode.id} x={selectedNode} doc={doc} view={view} theme={theme} models={models} datasets={datasets} filter={filter}
+                       chain={chain} expanded={expanded.has(selectedNode.id)} onClose={close} onToggle={onToggle} onSelect={onSelect} />
+          )
         ) : edge ? (
           <EdgePanel e={edge} doc={doc} view={view} onClose={close} onSelect={onSelect} />
         ) : null}
@@ -96,8 +102,13 @@ const SideHost = memo(function SideHost({ doc, view, theme, models, datasets, fi
                     transition={{ duration: 0.2, ease: [0.2, 0.7, 0.2, 1] }}
                     className="absolute inset-y-0 right-0 z-10 w-full border-l shadow-xl sm:w-[480px]">
           {selectedNode ? (
-            <CardPanel key={selectedNode.id} x={selectedNode} doc={doc} view={view} theme={theme} models={models} datasets={datasets} filter={filter}
-                       chain={chain} expanded={expanded.has(selectedNode.id)} onClose={() => onSelect(null)} onToggle={onToggle} onSelect={onSelect} />
+            selectedNode.type === "step" ? (
+              <StepPanel key={selectedNode.id} x={selectedNode} doc={doc} view={view} theme={theme} models={models} datasets={datasets} filter={filter}
+                         onClose={() => onSelect(null)} onToggle={onToggle} onSelect={onSelect} />
+            ) : (
+              <CardPanel key={selectedNode.id} x={selectedNode} doc={doc} view={view} theme={theme} models={models} datasets={datasets} filter={filter}
+                         chain={chain} expanded={expanded.has(selectedNode.id)} onClose={() => onSelect(null)} onToggle={onToggle} onSelect={onSelect} />
+            )
           ) : edge ? (
             <EdgePanel e={edge} doc={doc} view={view} onClose={() => flowStore.getState().selectEdge(null)} onSelect={onSelect} />
           ) : null}
@@ -207,12 +218,14 @@ export function App() {
   }, [view]);
   const onSelectEdge = useCallback((id: string) => flowStore.getState().selectEdge(id), []);
   const onToggle = useCallback((id: string) => {
+    // a step card opens into its variants, a variant card into its members; a member card closes its variant; a step
+    // id from a variant's panel closes the step
     const x = view?.nodes.find((n) => n.id === id);
-    const expId = x?.type === "member" ? x.exp?.id : x?.type === "exp" ? x.id : null;
-    if (!expId) return;
+    const target = x?.type === "member" ? x.exp?.id : x?.type === "reports" ? null : id;
+    if (!target) return;
     setExpanded((s) => {
       const n = new Set(s);
-      if (n.has(expId)) n.delete(expId); else n.add(expId);
+      if (n.has(target)) n.delete(target); else n.add(target);
       return n;
     });
   }, [view]);
@@ -276,9 +289,12 @@ export function App() {
       return;
     }
     const [m, d] = focusCell.split("|");
-    flowStore.getState().setHighlight(new Set(view.nodes.filter((x) =>
-      x.exp ? !!x.exp.coverage.cells[focusCell] && (x.type !== "member" || (x.members[0].partition.model === m && x.members[0].partition.dataset === d)) : false,
-    ).map((x) => x.id)));
+    // step cards by the step's coverage, variant cards by theirs, member cards by their own cell
+    flowStore.getState().setHighlight(new Set(view.nodes.filter((x) => {
+      if (x.type === "member") return !!x.members[0] && x.members[0].partition.model === m && x.members[0].partition.dataset === d;
+      const cov = x.type === "step" ? x.step : x.exp;
+      return cov ? !!cov.coverage.cells[focusCell] : false;
+    }).map((x) => x.id)));
   }, [focusCell, view]);
 
   const options = useMemo<FilterOptions>(() => {

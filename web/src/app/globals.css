@@ -152,6 +152,10 @@
 .react-flow__node {
   cursor: pointer;
 }
+/* a pan moves one composited layer instead of repainting every card (step cards carry large grids, plan 7.6) */
+.react-flow__viewport {
+  will-change: transform;
+}
 .react-flow__node.no-pointer {
   pointer-events: none;
   cursor: default;

@@ -6,6 +6,7 @@
 import type { XNode, XView } from "./xview";
 
 export const NODE_SIZE = {
+  step: { w: 312, h: 138 },
   exp: { w: 288, h: 112 },
   member: { w: 228, h: 58 },
   reports: { w: 240, h: 58 },

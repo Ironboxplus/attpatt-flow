@@ -49,6 +49,8 @@ export interface GNode {
   issues: string[];
   group: string | null;
   source: string;
+  /** the setting read from the node's own files (backend settings.py) */
+  setting?: Record<string, { value: unknown; from: string | null; specs?: Record<string, string>; why?: string }>;
 }
 
 export interface GArrow {
@@ -148,6 +150,47 @@ export interface Experiment {
   member_marks?: Record<string, string>;
 }
 
+/** plan 7.6: a card on the canvas = one step of the method's flow; its variants are the experiments (signatures) */
+export interface Step {
+  id: string;
+  role: string;
+  kind: Kind;
+  stage: number;
+  title: string;
+  what: string;
+  variants: string[];
+  members: string[];
+  coverage: Experiment["coverage"];
+  done: number;
+  total: number;
+  counts: { ok: number; running: number; failed: number; partial: number };
+  status: Status;
+  strategies: number | null;
+  seeds: number[];
+  time: { start: string | null; end: string | null };
+  machines: string[];
+  metrics: { cells: Record<string, ReadCell> };
+  issues: string[];
+  notes: number;
+  /** the method family (router / routing / read / probe / screen), without parameters */
+  family?: string | null;
+  /** the upstream steps (the inputs of the arrows that made the members) */
+  up?: string[];
+  /** members whose upstream combination was rare (or not recorded), merged into this step: "上游不同" */
+  tail_members?: string[];
+}
+
+/** cards/step_<id>.json: the step's table, rows by kind, columns = model|dataset cells */
+export interface StepCard {
+  id: string;
+  kind: Kind;
+  role: string | null;
+  metric: "accuracy" | "router_minus_fixed" | null;
+  skipped_arms?: number;
+  rows: { key: string; label: string; variants: string[] }[];
+  cells: Record<string, Record<string, { value: number | null; seeds: number[]; n: number }>>;
+}
+
 export interface SettingRow {
   field: string;
   label: string;
@@ -174,6 +217,7 @@ export interface GraphDoc {
   events: GEvent[];
   experiments?: Experiment[];
   experiment_edges?: ExpEdge[];
+  steps?: Step[];
   cells: Cell[];
   unclassified: { id: string; label: string; issues: string[]; paths: string[] }[];
   vocab: { models: string[]; datasets: string[]; kinds: Kind[]; arrow_types: string[]; statuses: Status[] };

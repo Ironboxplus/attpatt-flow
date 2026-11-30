@@ -101,12 +101,12 @@ describe("experiment view", () => {
     expect(back.nodes.find((n) => n.id === "eA")?.type).toBe("exp");
   });
 
-  it("reports are off the canvas by default, grouped by run root when shown", () => {
+  it("reports are off the canvas by default, one card when shown (plan 7.6)", () => {
     expect(buildXView(doc(), opts()).nodes.some((n) => n.type === "reports")).toBe(false);
     const v = buildXView(doc(), opts({ showReports: true }));
     const reps = v.nodes.filter((n) => n.type === "reports");
-    expect(reps.map((n) => n.id).sort()).toEqual(["rep:root_a", "rep:root_b"]);
-    expect(reps.find((n) => n.id === "rep:root_a")!.members.length).toBe(2);
+    expect(reps.map((n) => n.id)).toEqual(["rep:all"]);
+    expect(reps[0].members.length).toBe(3);
   });
 
   it("filters keep an experiment when any member matches; cell scope drops experiments outside the cells", () => {

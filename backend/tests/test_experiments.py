@@ -292,17 +292,17 @@ def test_titles_are_unique_within_a_stage():
         "rs_20261121/dry_modela_1b/dsa_test/modela_1b",
         "rs_20261121/modela_1b_dry/dsa_test/modela_1b",
     ]
-    # nodes whose setting was not read keep path-based titles (plus 设置未读到); those must be unique too
+    # nodes whose setting was not read: one variant "设置未读到" per step (plan 7.6), titled by the step, no paths
     ns = [node("answers", p, "modela_1b", "dsa", "test", [0], setting={}) for p in paths]
     ns += [node("ptail", f"dg_20261120/{b}/answer_change_dsa_train_20261119", None, "dsa", "train", setting={})
            for b in ("boundary", "boundary_dry", "boundary_dry2")]
     res = experiments.group(graph(*ns), CFG)
     t = _titles(res)
-    assert len(t) == len(set(t)), t
-    # a tag that is only the seed falls back to the run root
-    assert "arc_trial" in exp_of(res, ns[0])["title"] and "s*" not in exp_of(res, ns[0])["title"]
-    # same tag in one run root: the first differing path part is added
-    assert "boundary_dry2" in exp_of(res, ns[-1])["title"]
+    assert len(t) == len(set(t)) == 2, t
+    a = exp_of(res, ns[0])
+    assert all(exp_of(res, n) is a for n in ns[:5])
+    assert a["title"].startswith("测试集回答") and "设置未读到" in a["title"] and "arc_trial" not in a["title"]
+    assert all(exp_of(res, n) is exp_of(res, ns[-1]) for n in ns[5:])
 
 
 def test_real_snapshot_titles_unique(tmp_path):

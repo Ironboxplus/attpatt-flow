@@ -81,7 +81,7 @@ def document(g: M.Graph, cfg: dict) -> dict:
                   "datasets": list((cfg.get("cells") or {}).get("datasets") or []),
                   "kinds": list(M.NODE_KINDS), "arrow_types": list(M.ARROW_TYPES), "statuses": list(M.STATUSES)}
     ex = _clean(X.group(g, cfg))
-    d["experiments"], d["experiment_edges"] = ex["experiments"], ex["edges"]
+    d["experiments"], d["experiment_edges"], d["steps"] = ex["experiments"], ex["edges"], ex["steps"]
     d["project"] = projects.project_of(cfg)
     d["sharded"] = False
     return d
@@ -135,6 +135,16 @@ def validate(d: dict, extra_ids: set | None = None) -> list[str]:
     for x in d.get("experiment_edges") or []:
         if x.get("source") not in exp_ids or x.get("target") not in exp_ids:
             errs.append(f"experiment edge {x.get('id')}: missing experiment")
+    in_step: set = set()
+    for s in d.get("steps") or []:
+        for v in s.get("variants") or []:
+            if v not in exp_ids:
+                errs.append(f"step {s.get('id')}: missing variant {v}")
+            if v in in_step:
+                errs.append(f"variant {v} in two steps")
+            in_step.add(v)
+    if d.get("steps") is not None and in_step != exp_ids:
+        errs.append(f"{len(exp_ids - in_step)} experiments in no step")
     return errs
 
 
@@ -149,6 +159,7 @@ def write(g: M.Graph, cfg: dict, out_dir: str, sources: dict | None = None, max_
     if cards_dir and os.path.isdir(cards_dir):
         from . import datacard
         exp_cards = datacard.experiment_cards(d, cards_dir)
+        datacard.step_cards(d, cards_dir)
     text = _dump(d)
     shards = []
     for old in os.listdir(out_dir):                   # shards of an earlier export must not outlive it

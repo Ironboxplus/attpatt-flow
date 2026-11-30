@@ -4,9 +4,9 @@
 // after the Hugging Face dataset card: 概要 / 结果说明了什么 / 问题 / 实际数据 / 怎么生成的 / 附件和记录.
 import { useEffect, useMemo, useState } from "react";
 import { ChevronRight, ChevronsDownUp, Copy, X } from "lucide-react";
-import type { DataCard, ExpCard, Experiment, GArrow, GNode, GraphDoc, NoteRef, Verdict } from "@/lib/types";
+import type { DataCard, ExpCard, Experiment, GArrow, GNode, GraphDoc, NoteRef, StepCard, Verdict } from "@/lib/types";
 import type { XEdge, XNode, XView } from "@/lib/graph/xview";
-import { cellPicked, gridOf, picksCells, VERB } from "@/lib/graph/xview";
+import { cellPicked, gridOf, picksCells, variantPairs, VERB } from "@/lib/graph/xview";
 import { ALL_FILTER, type Filter } from "@/lib/graph/filter";
 import { EMPTY_TEXT } from "@/components/flow/exp-node";
 import { loadCard, loadCardIndex } from "@/lib/graph/data";
@@ -21,7 +21,7 @@ import { Clamp } from "./clamp";
 const VERDICT_LABEL: Record<Verdict["kind"], string> = { registered: "登记的规则", judgment: "判断", result: "结果" };
 const STATE_LABEL = { done: "跑完", partial: "部分", running: "在跑", failed: "失败", none: "未跑" } as const;
 
-function fmtTime(t: string | null | undefined): string {
+export function fmtTime(t: string | null | undefined): string {
   if (!t) return "–";
   return t.replace("T", " ").replace(/:\d\dZ$/, "").replace("Z", "");
 }
@@ -30,12 +30,12 @@ function num(v: unknown): number | null {
   return typeof v === "number" && Number.isFinite(v) ? v : null;
 }
 
-function pct(v: unknown): string {
+export function pct(v: unknown): string {
   const x = num(v);
   return x == null ? "–" : `${(x * 100).toFixed(1)}%`;
 }
 
-function Section({ n, title, children, extra, testid }: { n: number; title: string; children: React.ReactNode; extra?: React.ReactNode; testid?: string }) {
+export function Section({ n, title, children, extra, testid }: { n: number; title: string; children: React.ReactNode; extra?: React.ReactNode; testid?: string }) {
   return (
     <section className="border-t px-4 py-3" data-testid={testid}>
       <header className="mb-2 flex items-center justify-between gap-2">
@@ -47,7 +47,7 @@ function Section({ n, title, children, extra, testid }: { n: number; title: stri
   );
 }
 
-function Signed({ v }: { v: number | null }) {
+export function Signed({ v }: { v: number | null }) {
   const t = cellTone(v);
   return (
     <span className="font-mono tabular-nums" style={{ color: t === "up" ? "var(--up)" : t === "down" ? "var(--down)" : undefined }}>
@@ -56,7 +56,7 @@ function Signed({ v }: { v: number | null }) {
   );
 }
 
-function Muted({ children }: { children: React.ReactNode }) {
+export function Muted({ children }: { children: React.ReactNode }) {
   return <p className="text-[11.5px] text-muted-foreground">{children}</p>;
 }
 
@@ -168,7 +168,7 @@ function ResultTable({ x, card, doc, pick }: { x: XNode; card: ExpCard | null; d
   );
 }
 
-function Analysis({ card }: { card: DataCard }) {
+export function Analysis({ card }: { card: DataCard }) {
   const a = card.analysis as Record<string, unknown>;
   if (!a || !Object.keys(a).length) return null;
   if (card.kind === "answers" && a.arms) {
@@ -269,7 +269,7 @@ function AllCells({ on }: { on: boolean }) {
   return on ? <span className="rounded bg-secondary px-1 py-px text-[10px] font-normal text-muted-foreground" data-testid="all-cells">全部格子</span> : null;
 }
 
-function SettingTable({ exp, label, allCells }: { exp: Experiment; label: (id: string) => string; allCells: boolean }) {
+export function SettingTable({ exp, label, allCells }: { exp: Experiment; label: (id: string) => string; allCells: boolean }) {
   const rows = exp.setting ?? [];
   const marks = Object.entries(exp.member_marks ?? {});
   return (
@@ -321,7 +321,7 @@ function Note({ note }: { note: NoteRef }) {
   );
 }
 
-function useCard<T extends DataCard | ExpCard>(id: string | null): T | null | undefined {
+export function useCard<T extends DataCard | ExpCard | StepCard>(id: string | null): T | null | undefined {
   const [state, setState] = useState<{ id: string | null; card: T | null | undefined }>({ id: null, card: undefined });
   useEffect(() => {
     let live = true;
@@ -393,9 +393,14 @@ export function CardPanel({ x, doc, view, theme, models, datasets, filter = ALL_
 
       <div className="scrollbar-thin min-h-0 flex-1 overflow-y-auto pb-6">
         <Section n={1} title="概要" testid="sec-summary" extra={x.exp && x.type !== "reports" ? (
-          <Button variant="outline" size="xs" onClick={() => onToggle(x.type === "member" ? x.exp!.id : x.id)}>
-            <ChevronsDownUp />{expanded || x.type === "member" ? "收起成员" : "在图上展开成员"}
-          </Button>) : undefined}>
+          <div className="flex gap-1">
+            {doc.steps && x.step && (
+              <Button variant="outline" size="xs" onClick={() => onToggle(x.step!.id)} data-testid="collapse-step">收起成一步</Button>
+            )}
+            <Button variant="outline" size="xs" onClick={() => onToggle(x.type === "member" ? x.exp!.id : x.id)}>
+              <ChevronsDownUp />{expanded || x.type === "member" ? "收起成员" : "在图上展开成员"}
+            </Button>
+          </div>) : undefined}>
           <p className="mb-2 text-[12px] leading-relaxed">{x.what}</p>
           {x.empty && (
             <p className="mb-2 rounded-md border border-dashed px-2 py-1.5 text-[12px]" data-testid="empty-note">
@@ -507,6 +512,10 @@ export function EdgePanel({ e, doc, view, onClose, onSelect }: { e: XEdge; doc: 
   const times = [...arrows.flatMap((a) => [a.start, a.end]), ...outs.map((n) => n.updated)].filter((t): t is string => !!t).sort();
   const machines = [...new Set(outs.map((n) => n.machine ?? "?"))];
   const label = (id: string) => nodeById.get(id)?.label ?? id;
+  // plan 7.6: an edge between step cards says which variants it connects
+  const pairs = useMemo(() => variantPairs(doc, view, e), [doc, view, e]);
+  const expTitles = useMemo(() => new Map((doc.experiments ?? []).map((x) => [x.id, x.title])), [doc]);
+  const expTitle = (id: string) => expTitles.get(id) ?? label(id);
   return (
     <aside className="flex h-full min-h-0 flex-col bg-background" aria-label="这条线做了什么" data-testid="edge-panel">
       <header className="flex items-start gap-2 px-4 pb-3 pt-3.5">
@@ -528,6 +537,14 @@ export function EdgePanel({ e, doc, view, onClose, onSelect }: { e: XEdge; doc: 
           <span>机器 <b className="font-mono text-foreground">{machines.join(", ")}</b></span>
           <span>时间 <b className="font-mono text-foreground">{fmtTime(times[0])} → {fmtTime(times[times.length - 1])}</b></span>
         </div>
+        {pairs.length > 0 && (
+          <div data-testid="variant-pairs"><div className="mb-0.5 text-muted-foreground">连着的变体（{pairs.length} 对）</div>
+            <ul className="space-y-1">{pairs.slice(0, 12).map((p) => (
+              <li key={`${p.source}>${p.target}`} className="break-words">{expTitle(p.source)} <span className="text-muted-foreground">→</span> {expTitle(p.target)} <span className="font-mono text-muted-foreground">×{p.count}</span></li>
+            ))}</ul>
+            {pairs.length > 12 && <Muted>还有 {pairs.length - 12} 对</Muted>}
+          </div>
+        )}
         {scripts.length > 0 && (
           <div><div className="mb-0.5 text-muted-foreground">脚本</div>
             <ul className="space-y-0.5">{scripts.map(([s, n]) => <li key={s} className="break-all font-mono">{s} <span className="text-muted-foreground">×{n}</span></li>)}</ul></div>

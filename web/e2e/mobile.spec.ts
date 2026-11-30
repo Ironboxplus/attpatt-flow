@@ -44,14 +44,15 @@ async function tapTargets(scope: Locator, what: string) {
 }
 
 /** tap the first card of a kind that is on screen and not covered; if none is, pan the canvas left (one finger
- * drag, as on a phone) and look again */
+ * drag, as on a phone) and look again; at the right end, pan up a row at a time (a short landscape screen shows
+ * two rows of cards) */
 async function tapCard(page: Page, kind: string, text = "") {
-  for (let step = 0; step < 10; step++) {
+  for (let step = 0; step < 16; step++) {
     const pt = await page.evaluate(({ kind, text }) => {
       for (const el of document.querySelectorAll<HTMLElement>(".react-flow__node")) {
         if (!el.querySelector(`[data-kind="${kind}"]`) || !(el.textContent ?? "").includes(text)) continue;
         const r = el.getBoundingClientRect();
-        for (const [fx, fy] of [[0.5, 0.5], [0.25, 0.3], [0.1, 0.3], [0.5, 0.15]]) {
+        for (const [fx, fy] of [[0.5, 0.5], [0.25, 0.3], [0.1, 0.3], [0.5, 0.15], [0.85, 0.5], [0.7, 0.8], [0.5, 0.9]]) {
           const x = r.x + r.width * fx, y = r.y + r.height * fy;
           if (x < 0 || y < 0 || x > window.innerWidth || y > window.innerHeight) continue;
           if (document.elementFromPoint(x, y)?.closest(".react-flow__node") === el) return { x, y };
@@ -64,10 +65,18 @@ async function tapCard(page: Page, kind: string, text = "") {
       return;
     }
     const c = (await page.getByTestId("canvas").boundingBox())!;
-    const y = c.y + c.height * 0.75;
-    await page.mouse.move(c.x + c.width * 0.85, y);
-    await page.mouse.down();
-    for (let i = 1; i <= 6; i++) await page.mouse.move(c.x + c.width * (0.85 - (0.7 * i) / 6), y);
+    if (step < 10) {
+      // the same distance per drag in portrait and landscape (about one column of cards)
+      const y = c.y + c.height * 0.75, x0 = c.x + c.width * 0.85, d = Math.min(c.width, 390) * 0.7;
+      await page.mouse.move(x0, y);
+      await page.mouse.down();
+      for (let i = 1; i <= 6; i++) await page.mouse.move(x0 - (d * i) / 6, y);
+    } else {
+      const x = c.x + c.width * 0.5;
+      await page.mouse.move(x, c.y + c.height * 0.85);
+      await page.mouse.down();
+      for (let i = 1; i <= 6; i++) await page.mouse.move(x, c.y + c.height * (0.85 - (0.5 * i) / 6));
+    }
     await page.mouse.up();
     await page.waitForTimeout(250);
   }
@@ -136,7 +145,7 @@ test("cell overview sheet: tapping a cell shows its numbers, then goes to the gr
 test("tap a card: details sheet at half height, drag up to full screen, drag down to close", async ({ page }) => {
   await open(page);
   // the read cards are further right: tapCard pans there first
-  await tapCard(page, "read", "读数（v4）");
+  await tapCard(page, "read", "读数 · v4");
   const sheet = page.getByTestId("detail-sheet");
   await expect(sheet).toBeVisible();
   await expect(sheet).toHaveAttribute("data-snap", "half");
@@ -147,8 +156,8 @@ test("tap a card: details sheet at half height, drag up to full screen, drag dow
   await expect(sheet).toHaveAttribute("data-snap", "full");
   await page.waitForTimeout(300);
   await tapTargets(sheet, "the details sheet");
-  // the per-cell results table scrolls inside its own box, the page does not
-  await sheet.getByTestId("sec-results").scrollIntoViewIfNeeded();
+  // the aggregation table scrolls inside its own box, the page does not
+  await sheet.getByTestId("sec-agg").scrollIntoViewIfNeeded();
   await noPageOverflow(page);
   await shot(page, "sheet-full");
   await dragHandle(page, 260);
@@ -167,14 +176,25 @@ test("search on the phone opens the picked card's sheet", async ({ page }) => {
   await expect(page.getByTestId("detail-sheet")).toBeVisible({ timeout: 10_000 });
 });
 
-test("expand members from the sheet's button", async ({ page }) => {
+test("tap an answers step: the sheet shows its aggregation table, scrolling inside its own box", async ({ page }) => {
   await open(page);
-  const before = Number(await page.getByTestId("canvas").getAttribute("data-cards"));
-  // an experiment with several members (the coverage grid has more than one filled cell)
   await tapCard(page, "answers", "训练集回答");
   const sheet = page.getByTestId("detail-sheet");
   await expect(sheet).toBeVisible();
-  await sheet.getByRole("button", { name: "在图上展开成员" }).tap();
+  await expect(sheet.getByTestId("agg-table")).toBeVisible({ timeout: 10_000 });
+  await expect(sheet.getByTestId("agg-row").first()).toContainText("不插入");
+  await noPageOverflow(page);
+  await shot(page, "step-agg");
+});
+
+test("expand a step into its variants from the sheet's button", async ({ page }) => {
+  await open(page);
+  const before = Number(await page.getByTestId("canvas").getAttribute("data-cards"));
+  // the training-answers step (several variants)
+  await tapCard(page, "answers", "训练集回答");
+  const sheet = page.getByTestId("detail-sheet");
+  await expect(sheet).toBeVisible();
+  await sheet.getByRole("button", { name: "在图上展开变体" }).tap();
   await expect.poll(async () => Number(await page.getByTestId("canvas").getAttribute("data-cards")), { timeout: 20_000 })
     .toBeGreaterThan(before);
   await shot(page, "expanded");

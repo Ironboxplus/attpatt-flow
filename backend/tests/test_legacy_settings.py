@@ -142,6 +142,6 @@ def test_without_log_or_results_the_details_file_names_tell_the_arms_that_ran(tm
     _w(shard / "details" / "m" / "t1" / "details_dsa__p3|0_t1.parquet", data=b"PAR1fakePAR1")
     _w(shard / "details" / "m" / "t1" / "details_dsa__b0|0_t1.parquet", data=b"PAR1fakePAR1")
     n = _answers(_inv(out, cfg), "old_20260101/modela_1b__dsa_test__shard0of1__s0")
-    assert n.setting["arms"] == {"value": ["BaselineStrategy:EOS ×1", "recipe:pad_b ×1"],
-                                 "from": "old_20260101/arms.txt filtered by details file names"}
+    assert n.setting["arms"]["value"] == ["BaselineStrategy:EOS ×1", "recipe:pad_b ×1"]
+    assert n.setting["arms"]["from"] == "old_20260101/arms.txt filtered by details file names"
     assert n.setting["decode"]["why"].startswith("没跑完或日志不在")

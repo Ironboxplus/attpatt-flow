@@ -439,7 +439,7 @@ def _merge_arms(rows: list, root: str, parse_arms, reason: str | None) -> dict:
     if len(rows) > 1:
         src += f" (+{len(rows) - 1} shards, {len(files)} arms file{'s' if len(files) > 1 else ''})"
     parsed = parse_arms(";".join(f"{k}={v}" for k, v in specs.items()))
-    return field(arms_value(parsed), src)
+    return dict(field(arms_value(parsed), src), specs=parsed)
 
 
 def answers_fields(abs_dir: str, root: str, arm_specs: dict | None, arms_src: str | None,
@@ -449,6 +449,8 @@ def answers_fields(abs_dir: str, root: str, arm_specs: dict | None, arms_src: st
     parse_arms given = fields still unread are read from the run's shards (shard_fields: old layouts), over
     shard_dirs (default the directory itself)"""
     out = {"arms": field(arms_value(arm_specs or {}), arms_src if arm_specs else None)}
+    if arm_specs:
+        out["arms"]["specs"] = dict(arm_specs)       # arm name -> strategy (the step's table by strategy, plan 7.6)
     res = find_results(abs_dir)
     for d in also:
         res = res or find_results(d)

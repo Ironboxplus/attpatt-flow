@@ -1,5 +1,5 @@
 // Performance check on a large snapshot (production build, static export).  Default data: the generated fixture
-// e2e/.big (`npm run fixture:big`, >= 2600 nodes / >= 400 experiments); PERF_DATA=<dir> measures another snapshot
+// e2e/.big (`npm run fixture:big`, >= 2600 nodes, one card per step); PERF_DATA=<dir> measures another snapshot
 // (for example public/data).  Thresholds from the plan:
 //   select / unselect a card: click -> two frames later <= 100 ms
 //   change a filter / expand an experiment: longest main-thread task <= 200 ms (ELK runs in a worker)
@@ -77,9 +77,11 @@ test("performance on a large snapshot", async ({ page }) => {
   const doc = JSON.parse(fs.readFileSync(path.join(SNAP, "graph.json"), "utf-8"));
   results.nodes = doc.nodes.length;
   results.experiments = (doc.experiments ?? []).length;
+  results.steps = (doc.steps ?? []).length;
   if (!process.env.PERF_DATA) {
+    // plan 7.6: the canvas opens with one card per step; the variants (experiments) are inside them
     expect(results.nodes as number).toBeGreaterThanOrEqual(2600);
-    expect(results.experiments as number).toBeGreaterThanOrEqual(400);
+    expect(results.steps as number).toBeGreaterThanOrEqual(5);
   }
   await serveData(page, DATA);
   const t0 = Date.now();

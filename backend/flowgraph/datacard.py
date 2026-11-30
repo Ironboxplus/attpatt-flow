@@ -35,6 +35,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import signal
 import sqlite3
 import time
@@ -917,5 +918,87 @@ def experiment_cards(doc: dict, cards_dir: str) -> int:
             table[cell] = t
         _write(os.path.join(cards_dir, f"exp_{e['id']}.json"),
                _dump({"id": e["id"], "kind": e["kind"], "cells": table, "rows": rows}))
+        written += 1
+    return written
+
+
+_COPY_SUFFIX = re.compile(r"^(r[0-9]+)s[0-9]+$")
+
+
+def _member_accuracy(an: dict) -> dict:
+    """arm -> accuracy of one answers member, as the experiment cards read it (census first, else LightEval)"""
+    acc = {a: v.get("accuracy") for a, v in (an.get("arms") or {}).items()}
+    if not acc and an.get("lighteval"):
+        acc = {a: v.get("accuracy") for a, v in an["lighteval"]["arms"].items()}
+    return acc
+
+
+def strategy_key(spec: str) -> tuple[str, str]:
+    """(row key, row label) of a strategy: every no-insertion arm is one row "不插入" """
+    from .signature import strategy_text
+    spec = str(spec).strip()
+    if spec.startswith("BaselineStrategy"):
+        return "BaselineStrategy", "不插入"
+    return spec, strategy_text(spec)
+
+
+def step_cards(doc: dict, cards_dir: str) -> int:
+    """cards/step_<id>.json (plan 7.6): the step's table, rows by kind (answers: the strategies by content, mean
+    accuracy of the members' arms with that strategy, from the same member cards as the experiment cards; read: the
+    router variants, router - fixed; other kinds: the variants, member counts), columns = model|dataset cells"""
+    nodes = {n["id"]: n for n in doc["nodes"]}
+    exps = {e["id"]: e for e in doc.get("experiments") or []}
+    written = 0
+    for s in doc.get("steps") or []:
+        rows: dict = collections.OrderedDict()
+        acc: dict = collections.defaultdict(lambda: collections.defaultdict(lambda: {"vals": [], "seeds": set(), "n": 0}))
+        metric = {"answers": "accuracy", "read": "router_minus_fixed"}.get(s["kind"])
+        skipped = 0
+        for vid in s["variants"]:
+            e = exps.get(vid)
+            if not e:
+                continue
+            for mid in e["members"]:
+                n = nodes.get(mid)
+                if n is None or _cell(n) == "-":
+                    continue
+                cell, seeds = _cell(n), (n.get("partition") or {}).get("seeds") or []
+                if s["kind"] == "answers":
+                    p = os.path.join(cards_dir, f"{mid}.json")
+                    if not os.path.isfile(p):
+                        continue
+                    with open(p, encoding="utf-8") as f:
+                        an = json.load(f).get("analysis") or {}
+                    specs = ((n.get("setting") or {}).get("arms") or {}).get("specs") or {}
+                    per: dict = collections.defaultdict(list)
+                    for arm, a in _member_accuracy(an).items():
+                        spec = specs.get(arm) or specs.get(_COPY_SUFFIX.sub(lambda m: m.group(1), str(arm)))
+                        if spec is None or _num(a) is None:
+                            skipped += spec is None
+                            continue
+                        per[strategy_key(spec)].append(a)
+                    for (key, label), xs in per.items():
+                        r = rows.setdefault(key, {"label": label, "variants": set()})
+                        r["variants"].add(vid)
+                        c = acc[key][cell]
+                        c["vals"].append(sum(xs) / len(xs))
+                        c["seeds"] |= set(seeds)
+                        c["n"] += 1
+                else:
+                    r = rows.setdefault(vid, {"label": e["title"], "variants": {vid}})
+                    c = acc[vid][cell]
+                    c["n"] += 1
+                    c["seeds"] |= set(seeds)
+                    v = _num((n.get("metrics") or {}).get(metric)) if metric else None
+                    if v is not None:
+                        c["vals"].append(v)
+        if not rows:
+            continue
+        order = sorted(rows, key=lambda k: (k != "BaselineStrategy", -len(acc[k]), rows[k]["label"]))
+        _write(os.path.join(cards_dir, f"step_{s['id']}.json"), _dump({
+            "id": s["id"], "kind": s["kind"], "role": s.get("role"), "metric": metric, "skipped_arms": skipped,
+            "rows": [{"key": k, "label": rows[k]["label"], "variants": sorted(rows[k]["variants"])} for k in order],
+            "cells": {k: {c: {"value": _mean(x["vals"]), "seeds": sorted(x["seeds"]), "n": x["n"]}
+                          for c, x in sorted(acc[k].items())} for k in order}}))
         written += 1
     return written

@@ -1,5 +1,5 @@
 // Loading the snapshot: static files under /data (default) or the flowgraph API (NEXT_PUBLIC_FLOWGRAPH_API).
-import type { DataCard, ExpCard, GArrow, GNode, GraphDoc, RunStatus } from "../types";
+import type { DataCard, ExpCard, GArrow, GNode, GraphDoc, RunStatus, StepCard } from "../types";
 import { singletonExperiments } from "./xview";
 
 export function mergeShards(doc: GraphDoc, shards: { nodes: GNode[]; arrows: GArrow[] }[]): GraphDoc {
@@ -25,6 +25,7 @@ export function normalizeDoc(doc: GraphDoc): GraphDoc {
   }));
   const arrows = doc.arrows.map((a) => ({ ...a, inputs: a.inputs ?? [], outputs: a.outputs ?? [], params: a.params ?? {} }));
   const fixed = { ...doc, nodes, arrows, events: doc.events ?? [], cells: doc.cells ?? [], unclassified: doc.unclassified ?? [] };
+  // a snapshot without steps (older exports) shows its experiments as cards (buildXView)
   return { ...fixed, experiments: doc.experiments ?? singletonExperiments(fixed), experiment_edges: doc.experiment_edges ?? [] };
 }
 
@@ -103,13 +104,13 @@ export function loadCardIndex(): Promise<Set<string>> {
 }
 
 // data cards are fetched when a side panel needs them, once per id
-const cardCache = new Map<string, Promise<DataCard | ExpCard | null>>();
+const cardCache = new Map<string, Promise<DataCard | ExpCard | StepCard | null>>();
 
-export function loadCard<T extends DataCard | ExpCard>(id: string): Promise<T | null> {
+export function loadCard<T extends DataCard | ExpCard | StepCard>(id: string): Promise<T | null> {
   let p = cardCache.get(id);
   if (!p) {
     p = fetch(`${dir()}/cards/${encodeURIComponent(id)}.json`, { cache: "no-store" })
-      .then((r) => (r.ok ? (r.json() as Promise<DataCard | ExpCard>) : null)).catch(() => null);
+      .then((r) => (r.ok ? (r.json() as Promise<DataCard | ExpCard | StepCard>) : null)).catch(() => null);
     cardCache.set(id, p);
   }
   return p as Promise<T | null>;

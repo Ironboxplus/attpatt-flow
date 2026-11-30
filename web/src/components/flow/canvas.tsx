@@ -118,7 +118,7 @@ function CanvasInner(p: CanvasProps) {
     return p.view.nodes.filter((x) => pl.positions[x.id]).map((x) => {
       const s = sizeOf(x);
       return {
-        id: x.id, type: x.type === "exp" ? "exp" : "member", position: pl.positions[x.id], width: s.w, height: s.h,
+        id: x.id, type: x.type === "exp" || x.type === "step" ? "exp" : "member", position: pl.positions[x.id], width: s.w, height: s.h,
         draggable: false, selectable: false, data: { x, theme: p.theme, models: p.models, datasets: p.datasets },
       };
     });

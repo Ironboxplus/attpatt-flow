@@ -92,15 +92,17 @@ def test_explicit_sampling_is_part_of_the_setting():
 
 
 def test_unread_setting_is_not_merged_and_says_what_is_missing():
-    # plan 7.4: an unread node is never merged into a signed experiment; it falls back to the old path key
+    # plan 7.4: an unread node is never merged into a signed experiment; plan 7.6: the unread nodes of one step are
+    # one variant "设置未读到", whatever their paths
     a = ans("gc/modela_1b_s1/dsa_test/modela_1b", "modela_1b", "dsa", 1, ans_setting(arms=None))
     b = ans("gc/modelb_2b_s1/dsa_test/modelb_2b", "modelb_2b", "dsa", 1, ans_setting(arms=None))
     c = ans("gc/modela_1b_s2/dsa_test/modela_1b", "modela_1b", "dsa", 2, ans_setting())
     d = ans("gc_other/modela_1b_s1/dsa_test/modela_1b", "modela_1b", "dsa", 1, ans_setting(arms=None))
     res = experiments.group(graph(a, b, c, d), CFG)
     ea, eb = exp_of(res, a), exp_of(res, b)
-    assert ea is eb                                              # the old path key: same pattern
-    assert ea["id"] != exp_of(res, c)["id"] and ea["id"] != exp_of(res, d)["id"]
+    assert ea is eb is exp_of(res, d)
+    assert ea["id"] != exp_of(res, c)["id"]
+    assert not ea["member_marks"]                                # mixed settings: no repeats marked
     assert not ea["key"].startswith("sig:")
     assert ea["setting_complete"] is False
     assert any(x.startswith("设置未读到") and "arms" in x for x in ea["issues"])

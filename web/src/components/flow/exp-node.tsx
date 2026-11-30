@@ -17,7 +17,7 @@ export interface XNodeData extends Record<string, unknown> {
   models: string[];
   datasets: string[];
 }
-export type XNodeType = Node<XNodeData, "exp" | "member">;
+export type XNodeType = Node<XNodeData, "exp" | "member">;  // step cards use "exp" (one card component)
 
 // semantic zoom: 0 = full card, 1 = title + grid blocks (< 0.45), 2 = colour block only (< 0.25)
 export function zoomLevel(z: number): 0 | 1 | 2 {
@@ -28,9 +28,25 @@ const STATE_LABEL = { done: "跑完", partial: "部分", running: "在跑", fail
 /** a card with no member in the picked models x datasets (plan 7.5) */
 export const EMPTY_TEXT = "所选格子未跑";
 
+/** a step card's numbers (plan 7.6): members, variants, strategies (answers), cells, seeds */
+export function stepNumbers(x: XNode): string {
+  const parts = [`成员 ${x.members.length}`, `变体 ${x.variants}`];
+  if (x.strategies != null) parts.push(`插法 ${x.strategies}`);
+  parts.push(`格子 ${x.cells}`, `种子 ${x.seeds.length}`);
+  return parts.join(" · ");
+}
+
+/** a step card's status counts: what is not done, in words */
+export function statusCounts(x: XNode): string {
+  const c = x.counts;
+  return [c.running && `在跑 ${c.running}`, c.failed && `失败 ${c.failed}`, c.partial && `部分 ${c.partial}`]
+    .filter(Boolean).join(" · ");
+}
+
 function Grid({ x, theme, models, datasets, size }: { x: XNode; theme: Theme; models: string[]; datasets: string[]; size: number }) {
-  if (!x.exp || !x.exp.coverage.per_cell || !models.length) return null;
-  const cells = gridOf(x.exp, models, datasets);
+  const cov = x.type === "step" ? x.step : x.exp;
+  if (!cov || !cov.coverage.per_cell || !models.length) return null;
+  const cells = gridOf(cov, models, datasets);
   const color = kindColor(x.kind, theme);
   const read = x.kind === "read";
   return (
@@ -67,7 +83,7 @@ function ExpNodeImpl({ id, data }: NodeProps<XNodeType>) {
   const common = {
     "data-on": f.selected || f.hi ? "1" : "0", "data-lit": f.lit ? "1" : "0", "data-future": f.future ? "1" : "0",
     "data-kind": x.kind, "data-status": x.status, "data-empty": x.empty ? "1" : "0",
-    "data-testid": "xcard",
+    "data-testid": "xcard", "data-type": x.type,
   };
   if (level === 2) {
     return (
@@ -91,7 +107,10 @@ function ExpNodeImpl({ id, data }: NodeProps<XNodeType>) {
             {x.title}
           </span>
         </div>
-        {level === 0 && <p className="line-clamp-2 text-[10.5px] leading-snug text-muted-foreground">{x.what}</p>}
+        {level === 0 && <p className={cn(x.type === "step" ? "line-clamp-1" : "line-clamp-2", "text-[10.5px] leading-snug text-muted-foreground")}>{x.what}</p>}
+        {level === 0 && x.type === "step" && !x.empty && (
+          <p className="truncate font-mono text-[10.5px] leading-snug tabular-nums" data-testid="step-numbers">{stepNumbers(x)}</p>
+        )}
         {level === 0 && (
           <div className="mt-auto flex items-center gap-2 text-[10.5px] leading-none text-muted-foreground">
             {x.empty ? (
@@ -102,6 +121,7 @@ function ExpNodeImpl({ id, data }: NodeProps<XNodeType>) {
                 <SIcon className={cn("size-3", x.status === "running" && "animate-spin")} />{x.done}/{x.total}
               </span>
             )}
+            {x.type === "step" && !x.empty && statusCounts(x) && <span className="truncate" data-testid="step-counts">{statusCounts(x)}</span>}
             {x.issueCount > 0 && (
               <span className="flex items-center gap-0.5" style={{ color: "var(--st-partial)" }} aria-label={`${x.issueCount} 个问题`}>
                 <TriangleAlert className="size-3" />{x.issueCount}

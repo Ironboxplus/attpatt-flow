@@ -28,32 +28,41 @@ test("main graph: experiment cards with coverage grids, overview matrix and time
   await shot(page, "desktop-light");
 });
 
-test("side panel of a read experiment: summary, per-cell results, data card", async ({ page }) => {
+test("side panel of a read step: summary, aggregation table, data card; a variant's panel has the per-cell results", async ({ page }) => {
   await open(page);
   await page.getByTestId("f-kind").click();
   await page.getByRole("dialog").getByRole("button", { name: "读数", exact: true }).click();
   await page.keyboard.press("Escape");
-  // a read experiment of the tree (the reads copied from another machine have no files here, so no data card)
-  const read = page.locator('.react-flow__node:has([data-kind="read"])').filter({ hasText: REAL ? "" : "读数（v4）" }).first();
+  // the read step of the tree (the reads copied from another machine have no files here, so no data card)
+  const read = page.locator('.react-flow__node:has([data-kind="read"])').filter({ hasText: REAL ? "" : "读数 · v4" }).first();
   await expect(read).toBeVisible({ timeout: 15_000 });
   await read.click();
   const panel = page.getByTestId("side-panel");
   await expect(panel).toBeVisible();
-  for (const s of ["sec-summary", "sec-results", "sec-issues", "sec-data", "sec-made", "sec-more"]) {
+  for (const s of ["sec-summary", "sec-agg", "sec-variants", "sec-issues", "sec-data", "sec-members"]) {
     await expect(panel.getByTestId(s)).toBeVisible();
   }
   if (!REAL) {
-    await expect(panel.getByTestId("read-table")).toBeVisible();
+    await expect(panel.getByTestId("agg-table")).toBeVisible();
     await expect(panel.getByTestId("data-card")).toBeVisible({ timeout: 10_000 });
   }
   await page.waitForTimeout(400);
   await shot(page, "side-panel");
+  if (REAL) return;
+  await panel.getByTestId("expand-variants").click();
+  const v = page.locator('.react-flow__node:has([data-type="exp"][data-kind="read"])').first();
+  await expect(v).toBeVisible({ timeout: 15_000 });
+  await v.click();
+  for (const s of ["sec-summary", "sec-results", "sec-issues", "sec-data", "sec-made", "sec-more"]) {
+    await expect(panel.getByTestId(s)).toBeVisible();
+  }
+  await expect(panel.getByTestId("read-table")).toBeVisible();
 });
 
-test("an answers experiment shows its data card with column histograms", async ({ page }) => {
+test("an answers step shows its data card with column histograms", async ({ page }) => {
   test.skip(REAL, "fixture only");
   await open(page);
-  // a training-answers experiment (census files, so data cards); the running test runs have none yet
+  // the training-answers step (census files, so data cards); the running test runs have none yet
   const ans = page.locator('.react-flow__node:has([data-kind="answers"])').filter({ hasText: "训练集回答" }).first();
   await ans.click();
   const panel = page.getByTestId("side-panel");
@@ -78,17 +87,27 @@ test("edge labels near, hidden far, edge panel on click", async ({ page }) => {
   await expect(page.getByTestId("edge-label")).toHaveCount(0, { timeout: 5_000 });
 });
 
-test("double-click expands an experiment into members and collapses it", async ({ page }) => {
+test("double-click opens a step into its variants, a variant into its members, and back", async ({ page }) => {
   await open(page);
-  const before = Number(await page.getByTestId("canvas").getAttribute("data-cards"));
-  const big = page.locator('.react-flow__node-exp:has([data-kind="answers"])').first();
-  await big.dblclick();
+  const cards = async () => Number(await page.getByTestId("canvas").getAttribute("data-cards"));
+  const before = await cards();
+  await page.locator('.react-flow__node-exp:has([data-type="step"][data-kind="answers"])').filter({ hasText: "训练集回答" }).first().dblclick();
+  const variant = page.locator('.react-flow__node-exp:has([data-type="exp"][data-kind="answers"])').first();
+  await expect(variant).toBeVisible({ timeout: 15_000 });
+  const open1 = await cards();
+  expect(open1).toBeGreaterThan(before);
+  await variant.dblclick();
   await expect(page.getByTestId("xmember").first()).toBeVisible({ timeout: 15_000 });
-  await expect.poll(async () => Number(await page.getByTestId("canvas").getAttribute("data-cards"))).toBeGreaterThan(before);
-  await page.waitForTimeout(500);
+  await expect(page.getByTestId("canvas")).toHaveAttribute("data-ready", "1");
+  await page.waitForTimeout(800);                                    // the cards move to their new places
   await shot(page, "expanded");
-  await page.getByTestId("xmember").first().dblclick();
-  await expect.poll(async () => Number(await page.getByTestId("canvas").getAttribute("data-cards"))).toBe(before);
+  // the first click of a real double click opens the side panel, which may slide over a card on the right edge;
+  // the double-click event itself is what collapses
+  await page.getByTestId("xmember").first().dispatchEvent("dblclick");
+  await expect.poll(cards).toBe(open1);
+  await page.locator('.react-flow__node-exp:has([data-type="exp"][data-kind="answers"])').first().click();
+  await page.getByTestId("collapse-step").click();
+  await expect.poll(cards).toBe(before);
 });
 
 test("model / dataset filter keeps every card in place; an empty card says so; reports toggle adds report groups", async ({ page }) => {

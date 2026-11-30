@@ -22,6 +22,7 @@ import re
 
 from . import labels
 from . import signature as SG
+from . import steps as ST
 from . import model as M
 
 STAGE = {"qset": 0, "answers": 1, "prefill": 2, "ptail": 2, "screen": 3, "router": 3, "probe": 3, "routing": 4,
@@ -37,6 +38,7 @@ STATUS_RANK = ("running", "failed", "partial", "ok", "legacy", "foreign")
 EDGE_WEAK = ("structural", "convention", "journal")
 READ_KEYS = ("router_value", "router_minus_fixed", "fixed_value", "insert_share")
 MAX_ATTACH = 60
+
 
 
 def _name_re(name: str) -> re.Pattern:
@@ -366,6 +368,8 @@ def group(g: M.Graph, cfg: dict) -> dict:
     routed = {o for a in g.arrows.values() if a.type == "generate_routed" for o in a.outputs}
 
     signer = SG.Signer(g)
+    flow = ST.assign(g)                                    # plan 7.6: the step of every node, from the data flow
+    step_of = {nid: x["id"] for nid, x in flow["nodes"].items()}
     by_key: dict[str, list[M.Node]] = collections.defaultdict(list)
     key_of_node: dict[str, str] = {}
     for nid in sorted(g.nodes):
@@ -373,8 +377,15 @@ def group(g: M.Graph, cfg: dict) -> dict:
         if n.kind in ATTACH:
             continue
         sig = signer.of(n)
-        # an unread setting falls back to the old path key (plan 7.4): never merged into a signed experiment
-        k = f"sig:{n.kind}:{sig['hash']}" if sig else key_of(n, cfg)
+        # a variant = one setting signature inside one step; an unread setting is never merged into a signed
+        # variant: the unread members of one step are one variant "设置未读到" (plan 7.6); kinds without a setting
+        # keep the path key
+        if sig:
+            k = f"sig:{n.kind}:{sig['hash']}:{step_of[nid]}"
+        elif n.kind in SG.SIGNED_KINDS:
+            k = f"unread:{n.kind}:{step_of[nid]}"
+        else:
+            k = key_of(n, cfg)
         key_of_node[nid] = k
         by_key[k].append(n)
 
@@ -441,7 +452,9 @@ def group(g: M.Graph, cfg: dict) -> dict:
             row[b] += 1
             if s is not None:
                 row["seeds"] = sorted(set(row["seeds"]) | {s})
-        marks = {mid: _mark(m, best) for mid, (m, best) in sorted(beaten.items()) if mid not in bests}
+        # the unread variant mixes settings: the same cell and seed there is not a repeat of one experiment
+        marks = {} if key.startswith("unread:") else {
+            mid: _mark(m, best) for mid, (m, best) in sorted(beaten.items()) if mid not in bests}
         per_cell = bool(cov or extra)
         missing = [c for c in cells if c not in cov] if per_cell else []
         issues = []
@@ -475,6 +488,8 @@ def group(g: M.Graph, cfg: dict) -> dict:
             issues.append(text + (f"（{k} 个成员）" if k > 1 else ""))
         if key.split(":", 2)[1] == "label":
             issues.append("没有路径：按标签归组")
+        elif any(not m.paths for m in members):
+            issues.append(f"没有路径：{sum(1 for m in members if not m.paths)} 个成员")
         metrics: dict = {"cells": {}}
         if kind == "read":
             groups: dict[str, list[M.Node]] = collections.defaultdict(list)
@@ -514,6 +529,8 @@ def group(g: M.Graph, cfg: dict) -> dict:
             if kind == "qset":
                 rng = members[0].partition.get("range") or "all"
                 title_bits = [f"{split_txt}题集", "全部题" if rng == "all" else f"题范围 {rng}"]
+            elif key.startswith("unread:"):
+                title_bits = [flow["steps"][key.split(":", 2)[2]]["title"]]
             else:
                 title_bits = [f"{split_txt}{KIND_LABEL.get(kind, kind)} {_tag(key)}".strip()]
             if _arms_text(arms):
@@ -532,8 +549,10 @@ def group(g: M.Graph, cfg: dict) -> dict:
             in_eids = ["e_" + M.h(["experiment", key_of_node[i]]) for i in rep_sig.get("input_nodes", [])
                        if i in key_of_node]
             fields_of[eid] = dict(rep_sig.get("fields") or {}, inputs=sorted(set(in_eids)) or None)
+        sid = collections.Counter(step_of[m.id] for m in members).most_common(1)[0][0]
         exps.append({
             "id": eid, "kind": kind, "key": key, "_pathkey": key_of(rep, cfg), "stage": stage, "title": " · ".join(title_bits),
+            "step": sid,
             "what": _what(kind, members, prods, key, scripts), "scripts": scripts, "members": [m.id for m in members],
             "coverage": {"cells": cov, "extra": [dict(cell=c, **row) for c, row in sorted(extra.items())],
                          "missing": missing, "per_cell": per_cell},
@@ -581,4 +600,85 @@ def group(g: M.Graph, cfg: dict) -> dict:
         edges.append({"id": f"{s}->{t}", "source": s, "target": t, "types": sorted(types),
                       "count": len(e["arrows"]), "arrows": e["arrows"], "edge_source": e["edge_source"],
                       "label": label})
-    return {"experiments": exps, "edges": edges}
+    return {"experiments": exps, "edges": edges, "steps": steps_of(exps, g, cells, flow)}
+
+
+def _strategies(n: M.Node) -> set[str]:
+    """the insertion strategies of an answers node (by content; no insertion left out)"""
+    out = set()
+    for item in (n.setting.get("arms") or {}).get("value") or []:
+        spec = str(item).rpartition(" ×")[0] or str(item)
+        if not spec.startswith("BaselineStrategy"):
+            out.add(spec)
+    return out
+
+
+def steps_of(exps: list[dict], g: M.Graph, cells: list[str], flow: dict) -> list[dict]:
+    """plan 7.6: the steps of the flow (steps.assign), their variants = the experiments (setting signatures) in them;
+    coverage, counts and issues summed over the variants"""
+    by_step: dict[str, list[dict]] = collections.defaultdict(list)
+    for e in exps:
+        by_step[e["step"]].append(e)
+    out = []
+    order = sorted(by_step, key=lambda s: (flow["steps"][s]["stage"], flow["steps"][s]["title"]))
+    for sid in order:
+        info = flow["steps"][sid]
+        vs = by_step[sid]
+        kind, stage, title, what = info["kind"], info["stage"], info["title"], info["what"]
+        vs = sorted(vs, key=lambda e: (-len(e["members"]), e["title"]))
+        members = [m for e in vs for m in e["members"]]
+        nodes = [g.nodes[m] for m in members if m in g.nodes]
+        cov: dict[str, dict] = {}
+        for e in vs:
+            for c, row in list(e["coverage"]["cells"].items()) + [(r["cell"], r) for r in e["coverage"]["extra"]]:
+                t = cov.setdefault(c, {"seeds_ok": 0, "seeds_partial": 0, "seeds_failed": 0, "seeds_running": 0,
+                                       "seeds": []})
+                for b in ("seeds_ok", "seeds_partial", "seeds_failed", "seeds_running"):
+                    t[b] += row[b]
+                t["seeds"] = sorted(set(t["seeds"]) | set(row["seeds"]))
+        in_cells = {c: r for c, r in cov.items() if c in cells}
+        extra = [dict(cell=c, **r) for c, r in sorted(cov.items()) if c not in cells]
+        per_cell = bool(cov)
+        missing = [c for c in cells if c not in in_cells] if per_cell else []
+        counts = {"ok": sum(r["seeds_ok"] for r in cov.values()), "running": sum(r["seeds_running"] for r in cov.values()),
+                  "failed": sum(r["seeds_failed"] for r in cov.values()),
+                  "partial": sum(r["seeds_partial"] for r in cov.values())}
+        unread = [e for e in vs if e.get("setting_complete") is False]
+        marks = {k: v for e in vs for k, v in (e.get("member_marks") or {}).items()}
+        issues = []
+        if missing:
+            issues.append("未跑：" + "，".join(c.replace("|", " × ") for c in missing))
+        if counts["failed"]:
+            issues.append(f"失败：{counts['failed']} 份（格子 × 种子）")
+        if counts["partial"]:
+            issues.append(f"不完整：{counts['partial']} 份（格子 × 种子）")
+        if unread:
+            issues.append(f"设置未读到：{sum(len(e['members']) for e in unread)} 个成员（在变体“设置未读到”里）")
+        dup = sum(1 for v in marks.values() if v.startswith("重复"))
+        repl = sum(1 for v in marks.values() if v.startswith("已被替代"))
+        if dup:
+            issues.append(f"重复：{dup} 个成员")
+        if repl:
+            issues.append(f"已被替代：{repl} 个成员")
+        tail = [m for m in members if (flow["nodes"].get(m) or {}).get("tail")]
+        if tail:
+            issues.append(f"上游不同：{len(tail)} 个成员的上游组合只出现 ≤ {ST.TAIL} 次或没有记录上游，并在这张卡里")
+        statuses = [e["status"] for e in vs]
+        status = next((s for s in STATUS_RANK if s in statuses), "ok")
+        starts = sorted(e["time"]["start"] for e in vs if e["time"]["start"])
+        ends = sorted(e["time"]["end"] for e in vs if e["time"]["end"])
+        out.append({
+            "id": sid, "role": info["role"], "family": info["family"], "up": [u for u in info["up"] if u in by_step],
+            "kind": kind, "stage": stage, "title": title, "what": what,
+            "variants": [e["id"] for e in vs], "members": members, "tail_members": tail,
+            "coverage": {"cells": in_cells, "extra": extra, "missing": missing, "per_cell": per_cell},
+            "done": sum(e["done"] for e in vs), "total": sum(e["total"] for e in vs), "counts": counts,
+            "status": status,
+            "strategies": len(set().union(*[_strategies(n) for n in nodes])) if kind == "answers" else None,
+            "seeds": sorted({s for n in nodes for s in n.partition.get("seeds") or []}),
+            "time": {"start": starts[0] if starts else None, "end": ends[-1] if ends else None},
+            "machines": sorted({m for e in vs for m in e["machines"]}),
+            "metrics": {"cells": {}}, "issues": issues, "notes": sum(e["notes"] for e in vs),
+            "attachments": [], "attachments_total": 0,
+        })
+    return out
