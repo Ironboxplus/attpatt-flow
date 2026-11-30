@@ -168,9 +168,10 @@ def assign(g: M.Graph) -> dict:
                 canon[s] = max(sup, key=size)
                 changed = True
                 continue
-            if len(members[s]) <= TAIL and not any(m in feeds_read for m in members[s]) and fam:
-                # a rare upstream combination: the largest card of its kind + role + family
-                canon[s] = max(fam, key=size)
+            if len(members[s]) <= TAIL and not any(m in feeds_read for m in members[s]) and with_up:
+                # a rare upstream combination: the largest card of its kind + role + family that has an upstream (a
+                # card of members with no recorded upstream never absorbs the ones that have one)
+                canon[s] = max(with_up, key=size)
                 changed = True
         if not changed:
             break
